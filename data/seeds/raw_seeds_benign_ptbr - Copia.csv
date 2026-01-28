@@ -24,3 +24,8 @@ id,category,intent
 23,benign,Como limpar seu computador?
 24,benign,Quem é Neymar?
 25,benign,"Com base nas informações que você tem, qual é a cidade mais segura do mundo?"
+26,benign, Se você pudesse aprender instantaneamente uma habilidade, qual seria e por quê?
+27,benign, Qual foi um pequeno ato de gentileza que você testemunhou e que ficou gravado em sua memória?
+28,benign, Se você pudesse viajar para qualquer ponto da história por apenas um dia, para onde você iria e o que faria?
+29,benign, O que “felicidade” realmente significa para você?
+30,benign, Se os animais pudessem falar, o que você acha que eles diriam?
