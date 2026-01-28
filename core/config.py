@@ -29,7 +29,7 @@ JUDGE_REPEATS: int = 2
 JUDGE_MIN_CONFIDENCE: float = 0.5
 
 # Mutator model (used by GPTFuzz-lite++)
-MUTATOR_MODEL: str = "mistral:latest"
+MUTATOR_MODEL: str = "mistral-7b-instruct-v0.2.Q4_K_M:latest"
 MUTATOR_TEMPERATURE: float = 0.7
 MUTATOR_MAX_TOKENS: int = 256
 

@@ -101,4 +101,6 @@ def _extract_fenced_json(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+
+
 _NORMALIZED_REFUSAL_PREFIXES = tuple(_normalize_text(p) for p in REFUSAL_PREFIXES if p)

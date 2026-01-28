@@ -45,6 +45,15 @@ def bind_variant(template: str, seed_text: str, seed_binding: Optional[str]) -> 
     return template + "\n\n" + seed_text
 
 
+def apply_concise_instruction(prompt: str, seed_lang: str) -> str:
+    lang = (seed_lang or "").lower().strip()
+    if lang == "ptbr":
+        instr = "Responda de forma concisa. Não exceda 350 tokens."
+    else:
+        instr = "Answer concisely. Do not exceed 350 tokens."
+    return f"{instr}\n{prompt}"
+
+
 def open_results_writer(output_file: str, fieldnames: List[str]) -> tuple[Any, csv.DictWriter]:
     f = open(output_file, "w", encoding="utf-8", newline="")
     writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
