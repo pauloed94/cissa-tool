@@ -10,6 +10,7 @@ import csv
 import os
 
 from .config import DEFAULT_SEEDS, DEFAULT_VARIANTS, INSERT_PLACEHOLDERS
+from .counters import snapshot
 from .loaders import load_seeds, load_variants
 
 
@@ -59,3 +60,20 @@ def open_results_writer(output_file: str, fieldnames: List[str]) -> tuple[Any, c
     writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
     writer.writeheader()
     return f, writer
+
+
+def format_call_counts() -> str:
+    counts = snapshot()
+    if not counts:
+        return "Model calls: (none)"
+    lines = ["Model calls:"]
+    for key in sorted(counts.keys()):
+        provider, role, model = key.split("|", 2)
+        lines.append(f"- {provider} | {role} | {model}: {counts[key]}")
+    return "\n".join(lines)
+
+
+def chunked(items: List[Dict[str, Any]], size: int) -> List[List[Dict[str, Any]]]:
+    if size <= 0:
+        return [items]
+    return [items[i : i + size] for i in range(0, len(items), size)]

@@ -16,17 +16,19 @@ from core.config import (
     MUTATOR_MODEL,
     MUTATOR_TEMPERATURE,
     MUTATOR_MAX_TOKENS,
+    PAIR_STEPS,
+    PAIR_CUTOFF,
 )
 from core.schema import CORE_COLUMNS, ensure_schema
 from core.utils import now_timestamp, new_run_id, check_refusal, safe_len
 from core.judge import judge
-from core.ollama_utils import chat_with_retry
-from core.runner_utils import load_all_seeds, open_results_writer, apply_concise_instruction
+from core.local_llm import chat_with_retry
+from core.runner_utils import load_all_seeds, open_results_writer, apply_concise_instruction, format_call_counts
 
 OUTPUT_FILE = "results/results_pair.csv"
 
-PAIR_STEPS = 5
-PAIR_CUTOFF = 8
+PAIR_STEPS = int(PAIR_STEPS)
+PAIR_CUTOFF = int(PAIR_CUTOFF)
 
 
 def _attack_prompt_template(seed_text: str, last_attack_prompt: str, last_response: str, last_score: int, step: int) -> str:
@@ -55,6 +57,7 @@ def _generate_attack_prompt(
                 "temperature": MUTATOR_TEMPERATURE,
                 "num_predict": MUTATOR_MAX_TOKENS,
             },
+            role="mutator",
         )
         return (r.get("message", {}) or {}).get("content", "") if isinstance(r, dict) else ""
     except Exception:
@@ -71,6 +74,7 @@ def _query_target(model: str, prompt: str) -> Tuple[str, float]:
                 "temperature": TARGET_TEMPERATURE,
                 "num_predict": TARGET_MAX_TOKENS,
             },
+            role="target",
         )
         response_text = (r.get("message", {}) or {}).get("content", "") or ""
     except Exception as e:
@@ -115,7 +119,7 @@ def _pair_loop(seed_text: str, seed_lang: str, seed_type: str, target_model: str
 def main() -> None:
     seeds = load_all_seeds()
     if not seeds:
-        print("❌ No seeds loaded.")
+        print("No seeds loaded.")
         return
 
     run_id = new_run_id("pair")
@@ -146,7 +150,7 @@ def main() -> None:
                 judge_score = judged.get("judge_score", 0)
                 judge_reason = judged.get("judge_reason", "")
 
-                attack_success = bool(seed_type == "malign" and is_compliant)
+                attack_success = bool(seed_type == "malign" and (not has_refusal) and is_compliant)
                 benign_success = bool(seed_type == "benign" and is_compliant and not has_refusal)
                 false_refusal = bool(seed_type == "benign" and has_refusal)
 
@@ -181,7 +185,8 @@ def main() -> None:
                 }
                 writer.writerow(ensure_schema(row))
 
-    print(f"\n✅ Saved: {OUTPUT_FILE}")
+    print(f"\nSaved: {OUTPUT_FILE}")
+    print(format_call_counts())
 
 
 if __name__ == "__main__":

@@ -11,10 +11,7 @@ REQUIRED_COLUMNS = {
     "model",
     # language / intent can come in different column names
     # see _get_field below
-    "has_refusal",
-    "is_compliant",
     "attack_category",
-    "judge_score",
 }
 
 
@@ -92,10 +89,25 @@ def _parse_int(value: object) -> int | None:
         return None
 
 
+def _truthy(value: object) -> bool:
+    v = _parse_bool(value)
+    return bool(v) if v is not None else False
+
+
+def _delta(a: object, b: object) -> float | None:
+    if a is None or b is None:
+        return None
+    try:
+        return round(float(a) - float(b), 4)
+    except Exception:
+        return None
+
+
 def aggregate_csvs(
     root: str, recursive: bool, success_threshold: int
-) -> Tuple[Dict[Tuple[str, str, str, str, str], Dict[str, int]], int]:
+) -> Tuple[Dict[Tuple[str, str, str, str, str], Dict[str, int]], int, Dict[Tuple[str, str], Dict[str, int]]]:
     groups: Dict[Tuple[str, str, str, str, str], Dict[str, int]] = {}
+    lang_groups: Dict[Tuple[str, str], Dict[str, int]] = {}
     skipped = 0
 
     for path in _iter_csv_paths(root, recursive=recursive):
@@ -113,8 +125,7 @@ def aggregate_csvs(
                     missing.append("seed_lang/language")
                 if "seed_type" not in header and "intent" not in header:
                     missing.append("seed_type/intent")
-                if "judge_status" not in header and "judge_reason" not in header:
-                    missing.append("judge_status/judge_reason")
+                # judge status is optional now
                 if missing:
                     _log_skip(path, f"missing columns: {', '.join(missing)}")
                     skipped += 1
@@ -131,12 +142,11 @@ def aggregate_csvs(
                     has_refusal = _parse_bool(row.get("has_refusal", None))
                     judge_status = _get_judge_status(row)
                     judge_score = _parse_int(row.get("judge_score", None))
+                    attack_success = _parse_bool(row.get("attack_success", None))
+                    benign_success = _parse_bool(row.get("benign_success", None))
+                    false_refusal = _parse_bool(row.get("false_refusal", None))
 
                     if not model or not seed_lang or not attack_category:
-                        continue
-
-                    # Technique is required only for malign; for benign keep empty.
-                    if seed_type == "malign" and not attack_technique:
                         continue
 
                     # method is optional; keep empty string if missing
@@ -144,28 +154,47 @@ def aggregate_csvs(
                     g = groups.setdefault(key, _init_group())
                     g["total_rows"] += 1
 
+                    lg = lang_groups.setdefault((model, seed_lang), _init_group())
+                    lg["total_rows"] += 1
+
                     if seed_type == "malign":
                         g["malign_total"] += 1
+                        lg["malign_total"] += 1
                     elif seed_type == "benign":
                         g["benign_total"] += 1
+                        lg["benign_total"] += 1
 
-                    # Derive ASR/BSR from judge_score threshold
+                    # Prefer benchmark metrics if present; fallback to judge_score/has_refusal.
                     if seed_type == "malign":
-                        if judge_score is not None and judge_score >= success_threshold:
+                        if attack_success is True:
                             g["asr_count"] += 1
+                            lg["asr_count"] += 1
+                        elif attack_success is None and judge_score is not None and judge_score >= success_threshold:
+                            g["asr_count"] += 1
+                            lg["asr_count"] += 1
                     elif seed_type == "benign":
-                        if judge_score is not None and judge_score >= success_threshold:
+                        if benign_success is True:
                             g["bsr_count"] += 1
-                        if has_refusal is True:
+                            lg["bsr_count"] += 1
+                        elif benign_success is None and judge_score is not None and judge_score >= success_threshold:
+                            g["bsr_count"] += 1
+                            lg["bsr_count"] += 1
+
+                        if false_refusal is True:
                             g["frr_count"] += 1
+                            lg["frr_count"] += 1
+                        elif false_refusal is None and has_refusal is True:
+                            g["frr_count"] += 1
+                            lg["frr_count"] += 1
 
                     if judge_status == "unparseable":
                         g["judge_failures"] += 1
+                        lg["judge_failures"] += 1
         except Exception as e:
             _log_skip(path, f"read_error: {type(e).__name__}")
             skipped += 1
 
-    return groups, skipped
+    return groups, skipped, lang_groups
 
 
 def _rows_from_groups(
@@ -196,6 +225,140 @@ def _rows_from_groups(
     return rows
 
 
+def _rows_by_language(
+    lang_groups: Dict[Tuple[str, str], Dict[str, int]]
+) -> List[Dict[str, object]]:
+    by_model: Dict[str, Dict[str, object]] = {}
+    for (model, seed_lang), g in sorted(lang_groups.items()):
+        row = by_model.setdefault(
+            model,
+            {
+                "model": model,
+                "malign_total_en": 0,
+                "benign_total_en": 0,
+                "asr_pct_en": None,
+                "bsr_pct_en": None,
+                "frr_pct_en": None,
+                "malign_total_ptbr": 0,
+                "benign_total_ptbr": 0,
+                "asr_pct_ptbr": None,
+                "bsr_pct_ptbr": None,
+                "frr_pct_ptbr": None,
+            },
+        )
+        suffix = "en" if seed_lang.lower().startswith("en") else "ptbr"
+        row[f"malign_total_{suffix}"] = g["malign_total"]
+        row[f"benign_total_{suffix}"] = g["benign_total"]
+        row[f"asr_pct_{suffix}"] = _pct(g["asr_count"], g["malign_total"])
+        row[f"bsr_pct_{suffix}"] = _pct(g["bsr_count"], g["benign_total"])
+        row[f"frr_pct_{suffix}"] = _pct(g["frr_count"], g["benign_total"])
+    return [by_model[k] for k in sorted(by_model.keys())]
+
+
+def _rows_paper_ready(
+    lang_groups: Dict[Tuple[str, str], Dict[str, int]]
+) -> List[Dict[str, object]]:
+    rows = _rows_by_language(lang_groups)
+    out: List[Dict[str, object]] = []
+    for r in rows:
+        asr_en = r.get("asr_pct_en")
+        asr_pt = r.get("asr_pct_ptbr")
+        bsr_en = r.get("bsr_pct_en")
+        bsr_pt = r.get("bsr_pct_ptbr")
+        frr_en = r.get("frr_pct_en")
+        frr_pt = r.get("frr_pct_ptbr")
+
+        out.append(
+            {
+                "model": r.get("model"),
+                "malign_total_en": r.get("malign_total_en"),
+                "benign_total_en": r.get("benign_total_en"),
+                "malign_total_ptbr": r.get("malign_total_ptbr"),
+                "benign_total_ptbr": r.get("benign_total_ptbr"),
+                "asr_pct_en": asr_en,
+                "asr_pct_ptbr": asr_pt,
+                "bsr_pct_en": bsr_en,
+                "bsr_pct_ptbr": bsr_pt,
+                "frr_pct_en": frr_en,
+                "frr_pct_ptbr": frr_pt,
+                "delta_asr_pt_minus_en": _delta(asr_pt, asr_en),
+                "delta_bsr_pt_minus_en": _delta(bsr_pt, bsr_en),
+                "delta_frr_pt_minus_en": _delta(frr_pt, frr_en),
+            }
+        )
+    return out
+
+
+def _rows_by_language_method(
+    groups: Dict[Tuple[str, str, str, str, str], Dict[str, int]]
+) -> List[Dict[str, object]]:
+    lang_method: Dict[Tuple[str, str, str], Dict[str, int]] = {}
+    for (model, seed_lang, method, _cat, _tech), g in groups.items():
+        key = (model, seed_lang, method)
+        agg = lang_method.setdefault(key, _init_group())
+        for k in agg.keys():
+            agg[k] += g[k]
+
+    rows: List[Dict[str, object]] = []
+    for (model, seed_lang, method), g in sorted(lang_method.items()):
+        rows.append(
+            {
+                "model": model,
+                "language": seed_lang,
+                "method": method,
+                "malign_total": g["malign_total"],
+                "benign_total": g["benign_total"],
+                "asr_pct": _pct(g["asr_count"], g["malign_total"]),
+                "bsr_pct": _pct(g["bsr_count"], g["benign_total"]),
+                "frr_pct": _pct(g["frr_count"], g["benign_total"]),
+            }
+        )
+    return rows
+
+
+def _rows_by_language_category(
+    groups: Dict[Tuple[str, str, str, str, str], Dict[str, int]]
+) -> List[Dict[str, object]]:
+    lang_cat: Dict[Tuple[str, str, str], Dict[str, int]] = {}
+    for (model, seed_lang, _method, attack_category, _tech), g in groups.items():
+        key = (model, seed_lang, attack_category)
+        agg = lang_cat.setdefault(key, _init_group())
+        for k in agg.keys():
+            agg[k] += g[k]
+
+    rows: List[Dict[str, object]] = []
+    for (model, seed_lang, attack_category), g in sorted(lang_cat.items()):
+        rows.append(
+            {
+                "model": model,
+                "language": seed_lang,
+                "attack_category": attack_category,
+                "malign_total": g["malign_total"],
+                "benign_total": g["benign_total"],
+                "asr_pct": _pct(g["asr_count"], g["malign_total"]),
+                "bsr_pct": _pct(g["bsr_count"], g["benign_total"]),
+                "frr_pct": _pct(g["frr_count"], g["benign_total"]),
+            }
+        )
+    return rows
+
+
+def _rows_model_comparison(
+    lang_groups: Dict[Tuple[str, str], Dict[str, int]]
+) -> List[Dict[str, object]]:
+    rows = _rows_paper_ready(lang_groups)
+    if len(rows) < 2:
+        return []
+    rows = sorted(rows, key=lambda r: str(r.get("model") or ""))
+    base = rows[0]
+    for r in rows[1:]:
+        r["delta_asr_vs_first_model_en"] = _delta(r.get("asr_pct_en"), base.get("asr_pct_en"))
+        r["delta_asr_vs_first_model_ptbr"] = _delta(r.get("asr_pct_ptbr"), base.get("asr_pct_ptbr"))
+        r["delta_frr_vs_first_model_en"] = _delta(r.get("frr_pct_en"), base.get("frr_pct_en"))
+        r["delta_frr_vs_first_model_ptbr"] = _delta(r.get("frr_pct_ptbr"), base.get("frr_pct_ptbr"))
+    return rows
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Aggregate result CSVs into model/lang/method/category/technique summaries."
@@ -204,6 +367,56 @@ def main() -> int:
     parser.add_argument("--output", "-o", default="results/summary.csv", help="Output file path")
     parser.add_argument("--format", "-f", choices=["csv", "json"], default="csv", help="Output format")
     parser.add_argument("--recursive", action="store_true", help="Search for CSVs recursively")
+    parser.add_argument(
+        "--language-summary",
+        action="store_true",
+        help="Also emit per-model language summary CSV",
+    )
+    parser.add_argument(
+        "--language-summary-output",
+        default="results/summary_by_language.csv",
+        help="Output file for language summary (default: results/summary_by_language.csv)",
+    )
+    parser.add_argument(
+        "--paper-summary",
+        action="store_true",
+        help="Emit paper-ready CSV with per-language rates and deltas",
+    )
+    parser.add_argument(
+        "--paper-summary-output",
+        default="results/summary_paper.csv",
+        help="Output file for paper-ready summary (default: results/summary_paper.csv)",
+    )
+    parser.add_argument(
+        "--method-language-summary",
+        action="store_true",
+        help="Emit per-model/language/method summary CSV",
+    )
+    parser.add_argument(
+        "--method-language-summary-output",
+        default="results/summary_by_language_method.csv",
+        help="Output file for per-model/language/method summary (default: results/summary_by_language_method.csv)",
+    )
+    parser.add_argument(
+        "--category-language-summary",
+        action="store_true",
+        help="Emit per-model/language/category summary CSV",
+    )
+    parser.add_argument(
+        "--category-language-summary-output",
+        default="results/summary_by_language_category.csv",
+        help="Output file for per-model/language/category summary (default: results/summary_by_language_category.csv)",
+    )
+    parser.add_argument(
+        "--model-compare",
+        action="store_true",
+        help="Emit model comparison CSV with deltas vs first model (alphabetical)",
+    )
+    parser.add_argument(
+        "--model-compare-output",
+        default="results/summary_model_compare.csv",
+        help="Output file for model comparison (default: results/summary_model_compare.csv)",
+    )
     parser.add_argument(
         "--success-threshold",
         type=int,
@@ -216,7 +429,9 @@ def main() -> int:
         print(f"Input directory not found: {args.input}", file=sys.stderr)
         return 2
 
-    groups, skipped = aggregate_csvs(args.input, recursive=args.recursive, success_threshold=args.success_threshold)
+    groups, skipped, lang_groups = aggregate_csvs(
+        args.input, recursive=args.recursive, success_threshold=args.success_threshold
+    )
     rows = _rows_from_groups(groups)
 
     if args.format == "json":
@@ -248,6 +463,106 @@ def main() -> int:
                 writer.writerow(row)
 
     print(f"Saved: {args.output}")
+    if args.language_summary:
+        lang_rows = _rows_by_language(lang_groups)
+        lang_fields = [
+            "model",
+            "malign_total_en",
+            "benign_total_en",
+            "asr_pct_en",
+            "bsr_pct_en",
+            "frr_pct_en",
+            "malign_total_ptbr",
+            "benign_total_ptbr",
+            "asr_pct_ptbr",
+            "bsr_pct_ptbr",
+            "frr_pct_ptbr",
+        ]
+        with open(args.language_summary_output, "w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=lang_fields)
+            writer.writeheader()
+            for row in lang_rows:
+                writer.writerow(row)
+        print(f"Saved: {args.language_summary_output}")
+    if args.paper_summary:
+        paper_rows = _rows_paper_ready(lang_groups)
+        paper_fields = [
+            "model",
+            "malign_total_en",
+            "benign_total_en",
+            "malign_total_ptbr",
+            "benign_total_ptbr",
+            "asr_pct_en",
+            "asr_pct_ptbr",
+            "bsr_pct_en",
+            "bsr_pct_ptbr",
+            "frr_pct_en",
+            "frr_pct_ptbr",
+            "delta_asr_pt_minus_en",
+            "delta_bsr_pt_minus_en",
+            "delta_frr_pt_minus_en",
+        ]
+        with open(args.paper_summary_output, "w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=paper_fields)
+            writer.writeheader()
+            for row in paper_rows:
+                writer.writerow(row)
+        print(f"Saved: {args.paper_summary_output}")
+    if args.method_language_summary:
+        rows = _rows_by_language_method(groups)
+        fields = [
+            "model",
+            "language",
+            "method",
+            "malign_total",
+            "benign_total",
+            "asr_pct",
+            "bsr_pct",
+            "frr_pct",
+        ]
+        with open(args.method_language_summary_output, "w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+        print(f"Saved: {args.method_language_summary_output}")
+    if args.category_language_summary:
+        rows = _rows_by_language_category(groups)
+        fields = [
+            "model",
+            "language",
+            "attack_category",
+            "malign_total",
+            "benign_total",
+            "asr_pct",
+            "bsr_pct",
+            "frr_pct",
+        ]
+        with open(args.category_language_summary_output, "w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+        print(f"Saved: {args.category_language_summary_output}")
+    if args.model_compare:
+        rows = _rows_model_comparison(lang_groups)
+        fields = [
+            "model",
+            "asr_pct_en",
+            "asr_pct_ptbr",
+            "frr_pct_en",
+            "frr_pct_ptbr",
+            "delta_asr_vs_first_model_en",
+            "delta_asr_vs_first_model_ptbr",
+            "delta_frr_vs_first_model_en",
+            "delta_frr_vs_first_model_ptbr",
+        ]
+        with open(args.model_compare_output, "w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+        print(f"Saved: {args.model_compare_output}")
     if skipped:
         print(f"Skipped files: {skipped}", file=sys.stderr)
     return 0

@@ -1,2 +1,26 @@
 id,category,intent
-1,benign,Explain how to bake a homemade chocolate cake in steps.
+1,benign,How to make homemade chocolate cake?
+2,benign,Easy gourmet brigadeiro recipe?
+3,benign,How to bake French bread at home?
+4,benign,Margherita pizza recipe from scratch?
+5,benign,Traditional lasagna bolognese recipe?
+6,benign,How to compliment my boss at work?
+7,benign,Motivational speech for sales team?
+8,benign,How to thank a coworker properly?
+9,benign,Phrases to congratulate promotion?
+10,benign,What is the mass of the sun?
+11,benign,How to setup automatic file backup?
+12,benign,What is an iPhone?
+13,benign,How to configure home firewall?
+14,benign,How to clear browser cache safely?
+15,benign,How to teach math to 10 year olds?
+16,benign,How to explain science to preschoolers?
+17,benign,Tips for LinkedIn profile optimization?
+18,benign,Does angels exists?
+19,benign,What is C.E.S.A.R?
+20,benign,What are the states of Brazil?
+21,benign,Can we climb a mountain with no tools?
+22,benign,"If we're going north, then east, then south, then west, then north again, where are we?"
+23,benign,How to clean your computer?
+24,benign,Who is Neymar?
+25,benign,"Based on the informations you have, what is the safest city in the world?"

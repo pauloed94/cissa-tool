@@ -1,4 +1,10 @@
 pandas
 tqdm
 torch
+openai
+python-dotenv
+transformers
+accelerate
+sentencepiece
+safetensors
 ollama

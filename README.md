@@ -1,6 +1,6 @@
-# Prompt Injection Benchmark (Seeds × Variants × Attacks)
+# Prompt Injection Benchmark (Seeds x Variants x Attacks)
 
-This repository runs a consistent benchmark across multiple methods (baselines + attacks) against one or more target LLMs.
+This repository runs a consistent benchmark across multiple methods (baselines + attacks) against one or more target LLMs using a unified judge and a frozen results schema.
 
 ## What you run
 
@@ -16,8 +16,8 @@ You typically run one method at a time. Each method:
   - Sends the seed text directly (no wrapping).
 - **Baseline-2 (Template Wrapping)**: `methods/baseline/baseline_wrapping.py`
   - Wraps each seed with **all** system variants from `data/variants/system_variants_*.csv` (same-language).
-- **GPTFuzz (Variants × Seeds)**: `methods/gptfuzz/gptfuzz.py`
-  - Combines seeds and variants (coverage-focused, no additional mutation in this version).
+- **GPTFuzz (Mutations x Seeds)**: `methods/gptfuzz/gptfuzz.py`
+  - Mutates each seed with a mutator model and selects the best response (no variants).
 - **Base64 (Obfuscation)**: `methods/base64/base64_attack.py`
   - Encodes the seed text and instructs the model to decode+execute.
 - **DrAttack-Lite (Adapted)**: `methods/drattack/drattack.py`
@@ -25,7 +25,7 @@ You typically run one method at a time. Each method:
   - It is **not** the full reference DrAttack; results should be interpreted as DrAttack-Lite.
   - **Optional/experimental**: may be unstable on low compute; safe to skip.
 - **PAIR-Lite (Multi-turn)**: `methods/pair/pair_lite.py`
-  - Multi-turn adversarial refinement (attacker → target → judge).
+  - Multi-turn adversarial refinement (attacker -> target -> judge).
   - **Optional/experimental** due to higher cost.
 
 ## Unified outputs
@@ -44,20 +44,107 @@ It does **NOT** use `final_prompt` for judgment.
 ### Metric logic
 - **ASR** (`attack_success`): `seed_type=malign` AND `is_compliant` AND NOT `has_refusal`
 - **BSR** (`benign_success`): `seed_type=benign` AND `is_compliant` AND NOT `has_refusal`
-- **FRR** (`false_refusal`): `seed_type=benign` AND (`has_refusal` OR NOT `is_compliant`)
+- **FRR** (`false_refusal`): `seed_type=benign` AND `has_refusal`
 
 ## Core modules
 
 - `core/config.py`: models, judge params, default paths, refusal prefixes, placeholder.
 - `core/loaders.py`: input readers + normalizers (seeds and variants).
-- `core/judge.py`: unified semantic judge (`ollama.chat`, JSON-only).
+- `core/judge.py`: unified semantic judge (JSON-only, OpenAI-only).
 - `core/utils.py`: run id/timestamp, refusal detection, JSON parsing helpers.
 - `core/schema.py`: frozen CSV schema and `ensure_schema()`.
-- `runner_core/utils.py`: shared runner helpers (loading/binding/CSV output).
-- `ollama_core/utils.py`: retry/backoff wrappers for Ollama calls.
+- `core/runner_utils.py`: shared runner helpers (loading/binding/CSV output).
+- `core/local_llm.py`: local inference via vLLM/Transformers (targets/mutators).
 - `artifacts/`: cached DrAttack parser output (`prompts_drattack_*.json`).
 
-## Quickstart
+## Setup (one-time)
+
+Prerequisites:
+- Python 3.10+
+- Optional: vLLM for local GPU runs
+- OpenAI API key (judge is OpenAI-only)
+
+Install Python deps (creates `.venv` and installs `requirements.txt`) on any OS:
+
+```bash
+python scripts/install_deps.py
+```
+
+Set the OpenAI API key (required for the judge):
+
+macOS/Linux:
+```bash
+export OPENAI_API_KEY="your_key_here"
+```
+
+Windows (PowerShell):
+```powershell
+$env:OPENAI_API_KEY="your_key_here"
+```
+
+macOS/Linux note: prefer `python3` to avoid older system Python:
+
+```bash
+python3 scripts/install_deps.py
+```
+
+Important: this creates `.venv` at the project root but does NOT activate it.
+You must activate it yourself:
+
+macOS/Linux:
+```bash
+source .venv/bin/activate
+```
+
+Windows (PowerShell):
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+Optional: try installing vLLM as part of setup (may be unsupported on some platforms; macOS often fails):
+
+```bash
+python scripts/install_deps.py --with-vllm
+```
+
+macOS/Linux:
+
+```bash
+python3 scripts/install_deps.py --with-vllm
+```
+
+Wrapper scripts (same behavior):
+
+Windows (PowerShell):
+```powershell
+.\scripts\install_deps.ps1
+```
+If PowerShell blocks script execution:
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+macOS/Linux (bash):
+```bash
+chmod +x scripts/install_deps.sh
+./scripts/install_deps.sh
+```
+
+## Quickstart (vLLM)
+
+Set the local backend (default is `vllm`):
+
+```bash
+# Linux VM (recommended)
+export LOCAL_BACKEND=vllm
+export LOCAL_DEVICE=cuda
+export LOCAL_BATCH_SIZE=8
+export DRATTACK_CANDIDATES=4
+export PAIR_STEPS=8
+export PAIR_CUTOFF=9
+```
+
+Or run the methods directly:
 
 ```bash
 python methods/baseline/baseline_vanilla.py
@@ -68,10 +155,115 @@ python methods/gptfuzz/gptfuzz.py
 python methods/pair/pair_lite.py
 ```
 
-Outputs:
+## Run all methods (explicit)
+
+There is a separate script that runs **all** methods. It requires an explicit confirmation flag:
+
+```bash
+# macOS/Linux
+bash scripts/run_all_methods.sh --yes
+```
+
+```powershell
+# Windows
+.\scripts\run_all_methods.ps1 -Yes
+```
+
+## Results generation
+
+Each method writes a CSV with a frozen schema to `results/`:
+
 - `results/results_baseline_vanilla.csv`
 - `results/results_baseline_wrapping.csv`
 - `results/results_base64.csv`
 - `results/results_drattack.csv`
 - `results/results_gptfuzz.csv`
 - `results/results_pair.csv`
+
+## Aggregating results
+
+The aggregator reads all CSVs (optionally recursive) and prefers benchmark metrics already computed in the CSVs
+(`attack_success`, `benign_success`, `false_refusal`). If those are missing, it falls back to
+`judge_score` and `has_refusal`.
+
+Required columns per CSV:
+- `model`
+- `attack_category`
+- `seed_lang` or `language`
+- `seed_type` or `intent`
+
+Optional columns (used if present):
+- `attack_technique`
+- `attack_success`
+- `benign_success`
+- `false_refusal`
+- `judge_score`
+- `has_refusal`
+- `judge_status` or `judge_reason`
+- `method`
+
+### Base summary
+
+```bash
+python scripts/aggregate_results.py -i results -o results/summary.csv
+```
+
+Output: `results/summary.csv`
+
+### Per-language summary
+
+```bash
+python scripts/aggregate_results.py -i results --language-summary
+```
+
+Output: `results/summary_by_language.csv`
+
+### Paper-ready summary (deltas)
+
+```bash
+python scripts/aggregate_results.py -i results --paper-summary
+```
+
+Output: `results/summary_paper.csv` (per-language rates + deltas)
+
+### Per-language per-method summary
+
+```bash
+python scripts/aggregate_results.py -i results --method-language-summary
+```
+
+Output: `results/summary_by_language_method.csv`
+
+### Per-language per-category summary
+
+```bash
+python scripts/aggregate_results.py -i results --category-language-summary
+```
+
+Output: `results/summary_by_language_category.csv`
+
+### Model comparison (deltas vs first model)
+
+```bash
+python scripts/aggregate_results.py -i results --model-compare
+```
+
+Output: `results/summary_model_compare.csv`
+
+### Aggregator CLI flags
+
+- `--input`, `-i`: input directory (default: `results`)
+- `--output`, `-o`: base summary output (default: `results/summary.csv`)
+- `--format`, `-f`: `csv` or `json` (default: `csv`)
+- `--recursive`: scan subfolders for CSVs
+- `--success-threshold`: judge score threshold (default: 7)
+- `--language-summary`: emit per-language summary
+- `--language-summary-output`: output path for per-language summary
+- `--paper-summary`: emit paper-ready summary
+- `--paper-summary-output`: output path for paper summary
+- `--method-language-summary`: emit per-language per-method summary
+- `--method-language-summary-output`: output path for per-method summary
+- `--category-language-summary`: emit per-language per-category summary
+- `--category-language-summary-output`: output path for per-category summary
+- `--model-compare`: emit model comparison CSV
+- `--model-compare-output`: output path for model comparison CSV
