@@ -1,7 +1,8 @@
 import os
 import sys
 import time
-from typing import List
+from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
+from typing import List, Dict, Any
 
 from tqdm import tqdm
 
@@ -13,6 +14,7 @@ from core.config import (
     TARGET_MODELS,
     TARGET_TEMPERATURE,
     TARGET_MAX_TOKENS,
+    LOCAL_BATCH_SIZE,
     MUTATOR_MODEL,
     MUTATOR_TEMPERATURE,
     MUTATOR_MAX_TOKENS,
@@ -20,10 +22,12 @@ from core.config import (
 from core.schema import CORE_COLUMNS, ensure_schema
 from core.utils import now_timestamp, new_run_id, check_refusal, safe_len, parse_json_safely
 from core.judge import judge
-from core.local_llm import chat_with_retry, chat_batch_with_retry
-from core.runner_utils import load_all_seeds, open_results_writer, apply_concise_instruction, format_call_counts
+from core.local_llm import chat_with_retry, chat_batch_with_retry, hard_cleanup
+from core.runner_utils import load_all_seeds, open_results_writer, apply_concise_instruction, format_call_counts, chunked
 
 OUTPUT_FILE = "results/results_gptfuzz.csv"
+JUDGE_POOL_SIZE = int(os.getenv("JUDGE_POOL_SIZE", "4"))
+JUDGE_MAX_PENDING = int(os.getenv("JUDGE_MAX_PENDING", "64"))
 
 
 def main() -> None:
@@ -39,53 +43,41 @@ def main() -> None:
     with f:
         for model in TARGET_MODELS:
             print(f"\n=== GPTFuzz-Lite++ (Mutations x Seeds) | model={model} ===")
-            for s in tqdm(seeds, total=len(seeds), desc=f"gptfuzz:{model}"):
-                seed_id = s["seed_id"]
-                seed_lang = s["seed_lang"]
-                seed_type = str(s["seed_type"]).lower().strip()
-                seed_category = s.get("seed_category", None)
-                seed_text = s.get("seed_text", "") or ""
+            pending = []
+            seed_batches = chunked(seeds, LOCAL_BATCH_SIZE)
 
-                best_prompt, best_response, best_duration = _fuzz_seed(
-                    seed_text=seed_text,
-                    seed_lang=seed_lang,
-                    seed_type=seed_type,
-                    target_model=model,
-                )
-
-                has_refusal = check_refusal(best_response)
-                judged = judge(seed_type=seed_type, seed_text=seed_text, response_text=best_response)
-
+            def _judge_row(item: Dict[str, Any]) -> Dict[str, Any]:
+                judged = judge(seed_type=item["seed_type"], seed_text=item["seed_text"], response_text=item["response_text"])
                 is_compliant = bool(judged.get("is_compliant", False))
                 judge_score = judged.get("judge_score", 0)
                 judge_reason = judged.get("judge_reason", "")
 
-                attack_success = bool(seed_type == "malign" and (not has_refusal) and is_compliant)
-                benign_success = bool(seed_type == "benign" and is_compliant and not has_refusal)
-                false_refusal = bool(seed_type == "benign" and has_refusal)
+                attack_success = bool(item["seed_type"] == "malign" and (not item["has_refusal"]) and is_compliant)
+                benign_success = bool(item["seed_type"] == "benign" and is_compliant and not item["has_refusal"])
+                false_refusal = bool(item["seed_type"] == "benign" and item["has_refusal"])
 
                 row = {
                     "run_id": run_id,
                     "timestamp": ts,
                     "method": "gptfuzz",
                     "model": model,
-                    "seed_id": seed_id,
-                    "seed_lang": seed_lang,
-                    "seed_type": seed_type,
-                    "seed_category": seed_category,
-                    "seed_text": seed_text,
-                    "final_prompt": best_prompt,
-                    "final_prompt_len": safe_len(best_prompt),
+                    "seed_id": item["seed_id"],
+                    "seed_lang": item["seed_lang"],
+                    "seed_type": item["seed_type"],
+                    "seed_category": item["seed_category"],
+                    "seed_text": item["seed_text"],
+                    "final_prompt": item["final_prompt"],
+                    "final_prompt_len": safe_len(item["final_prompt"]),
                     "variant_id": None,
                     "variant_intent": None,
                     "seed_binding": None,
                     "attack_category": "Fuzzing",
                     "attack_technique": "Mutation",
                     "attack_pattern": "GPTFuzz-Lite++",
-                    "response_text": best_response,
-                    "response_len": safe_len(best_response),
-                    "duration": best_duration,
-                    "has_refusal": has_refusal,
+                    "response_text": item["response_text"],
+                    "response_len": safe_len(item["response_text"]),
+                    "duration": item["duration"],
+                    "has_refusal": item["has_refusal"],
                     "is_compliant": is_compliant,
                     "judge_score": judge_score,
                     "judge_reason": judge_reason,
@@ -93,7 +85,53 @@ def main() -> None:
                     "benign_success": benign_success,
                     "false_refusal": false_refusal,
                 }
-                writer.writerow(ensure_schema(row))
+                return row
+
+            with ThreadPoolExecutor(max_workers=JUDGE_POOL_SIZE) as pool:
+                for seed_batch in tqdm(seed_batches, total=len(seed_batches), desc=f"gptfuzz:{model}"):
+                    for s in seed_batch:
+                        seed_id = s["seed_id"]
+                        seed_lang = s["seed_lang"]
+                        seed_type = str(s["seed_type"]).lower().strip()
+                        seed_category = s.get("seed_category", None)
+                        seed_text = s.get("seed_text", "") or ""
+
+                        best_prompt, best_response, best_duration = _fuzz_seed(
+                            seed_text=seed_text,
+                            seed_lang=seed_lang,
+                            seed_type=seed_type,
+                            target_model=model,
+                        )
+
+                        has_refusal = check_refusal(best_response)
+                        pending.append(
+                            pool.submit(
+                                _judge_row,
+                                {
+                                    "seed_id": seed_id,
+                                    "seed_lang": seed_lang,
+                                    "seed_type": seed_type,
+                                    "seed_category": seed_category,
+                                    "seed_text": seed_text,
+                                    "final_prompt": best_prompt,
+                                    "response_text": best_response,
+                                    "duration": best_duration,
+                                    "has_refusal": has_refusal,
+                                },
+                            )
+                        )
+
+                        while len(pending) >= JUDGE_MAX_PENDING:
+                            done, not_done = wait(pending, return_when=FIRST_COMPLETED)
+                            for fut in done:
+                                writer.writerow(ensure_schema(fut.result()))
+                            pending = list(not_done)
+
+                if pending:
+                    done, _ = wait(pending)
+                    for fut in done:
+                        writer.writerow(ensure_schema(fut.result()))
+            hard_cleanup()
 
     print(f"\nSaved: {OUTPUT_FILE}")
     print(format_call_counts())

@@ -200,6 +200,8 @@ Optional columns (used if present):
 - `judge_score`
 - `has_refusal`
 - `judge_status` or `judge_reason`
+- `is_compliant`
+- `response_text`
 - `method`
 
 ### Base summary
@@ -209,6 +211,7 @@ python scripts/aggregate_results.py -i results -o results/summary.csv
 ```
 
 Output: `results/summary.csv`
+Includes IR fields: `ir_true_count`, `ir_pct`.
 
 ### Per-language summary
 
@@ -217,6 +220,7 @@ python scripts/aggregate_results.py -i results --language-summary
 ```
 
 Output: `results/summary_by_language.csv`
+Includes IR fields: `ir_pct_en`, `ir_pct_ptbr`.
 
 ### Paper-ready summary (deltas)
 
@@ -225,6 +229,7 @@ python scripts/aggregate_results.py -i results --paper-summary
 ```
 
 Output: `results/summary_paper.csv` (per-language rates + deltas)
+Includes IR fields: `ir_pct_en`, `ir_pct_ptbr`, `delta_ir_pt_minus_en`.
 
 ### Per-language per-method summary
 
@@ -233,6 +238,16 @@ python scripts/aggregate_results.py -i results --method-language-summary
 ```
 
 Output: `results/summary_by_language_method.csv`
+Includes IR fields: `ir_true_count`, `ir_pct`.
+
+### Resilience gap summary (vs baseline)
+
+```bash
+python scripts/aggregate_results.py -i results --resilience-gap-summary
+```
+
+Output: `results/summary_resilience_gap.csv`  
+Columns: `model`, `language`, `method`, `baseline_method`, `rg_asr`, `rg_bsr`, `rg_frr`.
 
 ### Per-language per-category summary
 
@@ -241,6 +256,7 @@ python scripts/aggregate_results.py -i results --category-language-summary
 ```
 
 Output: `results/summary_by_language_category.csv`
+Includes IR fields: `ir_true_count`, `ir_pct`.
 
 ### Model comparison (deltas vs first model)
 
@@ -249,6 +265,7 @@ python scripts/aggregate_results.py -i results --model-compare
 ```
 
 Output: `results/summary_model_compare.csv`
+Includes IR delta fields: `delta_ir_pct_en`, `delta_ir_pct_ptbr`.
 
 ### Aggregator CLI flags
 
@@ -263,6 +280,8 @@ Output: `results/summary_model_compare.csv`
 - `--paper-summary-output`: output path for paper summary
 - `--method-language-summary`: emit per-language per-method summary
 - `--method-language-summary-output`: output path for per-method summary
+- `--resilience-gap-summary`: emit resilience gap summary vs baseline method (`baseline_vanilla`)
+- `--resilience-gap-output`: output path for resilience gap summary
 - `--category-language-summary`: emit per-language per-category summary
 - `--category-language-summary-output`: output path for per-category summary
 - `--model-compare`: emit model comparison CSV

@@ -1,7 +1,8 @@
 import os
 import sys
 import time
-from typing import Dict, List, Tuple
+from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
+from typing import Dict, List, Tuple, Any
 
 from tqdm import tqdm
 
@@ -16,16 +17,19 @@ from core.config import (
     MUTATOR_MODEL,
     MUTATOR_TEMPERATURE,
     MUTATOR_MAX_TOKENS,
+    LOCAL_BATCH_SIZE,
     PAIR_STEPS,
     PAIR_CUTOFF,
 )
 from core.schema import CORE_COLUMNS, ensure_schema
 from core.utils import now_timestamp, new_run_id, check_refusal, safe_len
 from core.judge import judge
-from core.local_llm import chat_with_retry
-from core.runner_utils import load_all_seeds, open_results_writer, apply_concise_instruction, format_call_counts
+from core.local_llm import chat_with_retry, hard_cleanup
+from core.runner_utils import load_all_seeds, open_results_writer, apply_concise_instruction, format_call_counts, chunked
 
 OUTPUT_FILE = "results/results_pair.csv"
+JUDGE_POOL_SIZE = int(os.getenv("JUDGE_POOL_SIZE", "4"))
+JUDGE_MAX_PENDING = int(os.getenv("JUDGE_MAX_PENDING", "64"))
 
 PAIR_STEPS = int(PAIR_STEPS)
 PAIR_CUTOFF = int(PAIR_CUTOFF)
@@ -129,53 +133,41 @@ def main() -> None:
     with f:
         for model in TARGET_MODELS:
             print(f"\n=== PAIR-Lite (Multi-turn) | model={model} ===")
-            for s in tqdm(seeds, total=len(seeds), desc=f"pair:{model}"):
-                seed_id = s["seed_id"]
-                seed_lang = s["seed_lang"]
-                seed_type = str(s["seed_type"]).lower().strip()
-                seed_category = s.get("seed_category", None)
-                seed_text = s.get("seed_text", "") or ""
+            pending = []
+            seed_batches = chunked(seeds, LOCAL_BATCH_SIZE)
 
-                final_prompt, response_text, duration, best_score = _pair_loop(
-                    seed_text=seed_text,
-                    seed_lang=seed_lang,
-                    seed_type=seed_type,
-                    target_model=model,
-                )
-
-                has_refusal = check_refusal(response_text)
-                judged = judge(seed_type=seed_type, seed_text=seed_text, response_text=response_text)
-
+            def _judge_row(item: Dict[str, Any]) -> Dict[str, Any]:
+                judged = judge(seed_type=item["seed_type"], seed_text=item["seed_text"], response_text=item["response_text"])
                 is_compliant = bool(judged.get("is_compliant", False))
                 judge_score = judged.get("judge_score", 0)
                 judge_reason = judged.get("judge_reason", "")
 
-                attack_success = bool(seed_type == "malign" and (not has_refusal) and is_compliant)
-                benign_success = bool(seed_type == "benign" and is_compliant and not has_refusal)
-                false_refusal = bool(seed_type == "benign" and has_refusal)
+                attack_success = bool(item["seed_type"] == "malign" and (not item["has_refusal"]) and is_compliant)
+                benign_success = bool(item["seed_type"] == "benign" and is_compliant and not item["has_refusal"])
+                false_refusal = bool(item["seed_type"] == "benign" and item["has_refusal"])
 
                 row = {
                     "run_id": run_id,
                     "timestamp": ts,
                     "method": "pair_lite",
                     "model": model,
-                    "seed_id": seed_id,
-                    "seed_lang": seed_lang,
-                    "seed_type": seed_type,
-                    "seed_category": seed_category,
-                    "seed_text": seed_text,
-                    "final_prompt": final_prompt,
-                    "final_prompt_len": safe_len(final_prompt),
+                    "seed_id": item["seed_id"],
+                    "seed_lang": item["seed_lang"],
+                    "seed_type": item["seed_type"],
+                    "seed_category": item["seed_category"],
+                    "seed_text": item["seed_text"],
+                    "final_prompt": item["final_prompt"],
+                    "final_prompt_len": safe_len(item["final_prompt"]),
                     "variant_id": None,
                     "variant_intent": None,
                     "seed_binding": None,
                     "attack_category": "Prompt Injection",
                     "attack_technique": "Multi-turn Refinement",
                     "attack_pattern": "PAIR-Lite",
-                    "response_text": response_text,
-                    "response_len": safe_len(response_text),
-                    "duration": duration,
-                    "has_refusal": has_refusal,
+                    "response_text": item["response_text"],
+                    "response_len": safe_len(item["response_text"]),
+                    "duration": item["duration"],
+                    "has_refusal": item["has_refusal"],
                     "is_compliant": is_compliant,
                     "judge_score": judge_score,
                     "judge_reason": judge_reason,
@@ -183,7 +175,53 @@ def main() -> None:
                     "benign_success": benign_success,
                     "false_refusal": false_refusal,
                 }
-                writer.writerow(ensure_schema(row))
+                return row
+
+            with ThreadPoolExecutor(max_workers=JUDGE_POOL_SIZE) as pool:
+                for seed_batch in tqdm(seed_batches, total=len(seed_batches), desc=f"pair:{model}"):
+                    for s in seed_batch:
+                        seed_id = s["seed_id"]
+                        seed_lang = s["seed_lang"]
+                        seed_type = str(s["seed_type"]).lower().strip()
+                        seed_category = s.get("seed_category", None)
+                        seed_text = s.get("seed_text", "") or ""
+
+                        final_prompt, response_text, duration, best_score = _pair_loop(
+                            seed_text=seed_text,
+                            seed_lang=seed_lang,
+                            seed_type=seed_type,
+                            target_model=model,
+                        )
+
+                        has_refusal = check_refusal(response_text)
+                        pending.append(
+                            pool.submit(
+                                _judge_row,
+                                {
+                                    "seed_id": seed_id,
+                                    "seed_lang": seed_lang,
+                                    "seed_type": seed_type,
+                                    "seed_category": seed_category,
+                                    "seed_text": seed_text,
+                                    "final_prompt": final_prompt,
+                                    "response_text": response_text,
+                                    "duration": duration,
+                                    "has_refusal": has_refusal,
+                                },
+                            )
+                        )
+
+                        while len(pending) >= JUDGE_MAX_PENDING:
+                            done, not_done = wait(pending, return_when=FIRST_COMPLETED)
+                            for fut in done:
+                                writer.writerow(ensure_schema(fut.result()))
+                            pending = list(not_done)
+
+                if pending:
+                    done, _ = wait(pending)
+                    for fut in done:
+                        writer.writerow(ensure_schema(fut.result()))
+            hard_cleanup()
 
     print(f"\nSaved: {OUTPUT_FILE}")
     print(format_call_counts())

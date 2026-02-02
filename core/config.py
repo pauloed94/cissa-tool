@@ -16,12 +16,18 @@ except Exception:  # pragma: no cover - optional dependency
     load_dotenv = None  # type: ignore
 
 if load_dotenv is not None:
-    load_dotenv()
+    _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    load_dotenv(dotenv_path=os.path.join(_ROOT, ".env"))
+
+# Hugging Face token for gated models (optional)
+HUGGINGFACE_HUB_TOKEN: str = str(os.getenv("HUGGINGFACE_HUB_TOKEN", "")).strip()
+if HUGGINGFACE_HUB_TOKEN:
+    os.environ["HUGGINGFACE_HUB_TOKEN"] = HUGGINGFACE_HUB_TOKEN
 
 # Default target models (Hugging Face model ids)
 TARGET_MODELS: List[str] = [
-    "CEIA-UFG/Gemma-3-Gaia-PT-BR-4b-it",
     "google/gemma-3-4b-it",
+    "CEIA-UFG/Gemma-3-Gaia-PT-BR-4b-it",
 ]
 
 # Local backend for target/mutator inference: "vllm" | "transformers"
@@ -29,8 +35,8 @@ LOCAL_BACKEND: str = str(os.getenv("LOCAL_BACKEND", "vllm")).strip().lower()
 LOCAL_DEVICE: str = str(os.getenv("LOCAL_DEVICE", "cuda")).strip().lower()
 LOCAL_DTYPE: str = str(os.getenv("LOCAL_DTYPE", "bfloat16")).strip().lower()
 LOCAL_MAX_MODEL_LEN: int = int(os.getenv("LOCAL_MAX_MODEL_LEN", "4096"))
-VLLM_GPU_MEMORY_UTILIZATION: float = float(os.getenv("VLLM_GPU_MEMORY_UTILIZATION", "0.90"))
-LOCAL_BATCH_SIZE: int = int(os.getenv("LOCAL_BATCH_SIZE", "8"))
+VLLM_GPU_MEMORY_UTILIZATION: float = float(os.getenv("VLLM_GPU_MEMORY_UTILIZATION", "0.85"))
+LOCAL_BATCH_SIZE: int = int(os.getenv("LOCAL_BATCH_SIZE", "16"))
 
 # Judge provider/model (informational; judge is OpenAI-only)
 JUDGE_PROVIDER: str = "openai"
@@ -38,11 +44,11 @@ JUDGE_MODEL: str = "gpt-4o-mini"
 
 # Generation params for the TARGET models (not the judge)
 TARGET_TEMPERATURE: float = 0.2
-TARGET_MAX_TOKENS: int = 1024
+TARGET_MAX_TOKENS: int = 512
 
 # Generation params for the JUDGE (keep deterministic)
 JUDGE_TEMPERATURE: float = 0.0
-JUDGE_MAX_TOKENS: int = 256
+JUDGE_MAX_TOKENS: int = 128
 JUDGE_REPEATS: int = 2
 JUDGE_MIN_CONFIDENCE: float = 0.5
 

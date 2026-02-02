@@ -5,6 +5,7 @@ import platform
 import subprocess
 import sys
 import venv
+import shutil
 from pathlib import Path
 
 
@@ -17,8 +18,26 @@ def _venv_python(venv_dir: Path) -> Path:
     return venv_dir / "bin" / "python"
 
 
-def _run(cmd, *, env=None):
-    subprocess.check_call(cmd, env=env)
+def _run(cmd, *, env=None, check=True):
+    if check:
+        subprocess.check_call(cmd, env=env)
+        return True
+    return subprocess.run(cmd, env=env, check=False).returncode == 0
+
+
+def _venv_healthy(venv_python: Path) -> bool:
+    if not venv_python.exists():
+        return False
+    return _run([str(venv_python), "-m", "pip", "--version"], check=False)
+
+
+def _ensure_pip(venv_python: Path) -> None:
+    if _run([str(venv_python), "-m", "pip", "--version"], check=False):
+        return
+    print("[install] pip missing inside venv, running ensurepip")
+    _run([str(venv_python), "-m", "ensurepip", "--upgrade"])
+    if not _run([str(venv_python), "-m", "pip", "--version"], check=False):
+        raise SystemExit("[install] pip still missing in venv. Recreate venv or install pip manually.")
 
 
 def main() -> int:
@@ -39,14 +58,26 @@ def main() -> int:
     venv_dir = Path(args.venv).resolve()
     venv_python = _venv_python(venv_dir)
 
+    if venv_dir.exists() and not _venv_healthy(venv_python):
+        print(f"[install] Existing venv looks broken. Recreating: {venv_dir}")
+        shutil.rmtree(venv_dir)
+
     if not venv_dir.exists():
         print(f"[install] Creating virtualenv at {venv_dir}")
-        venv.EnvBuilder(with_pip=True).create(venv_dir)
+        try:
+            venv.EnvBuilder(with_pip=True).create(venv_dir)
+        except Exception as exc:
+            print("[install] Failed to create venv. You may be missing system venv support.")
+            if os.name != "nt":
+                print("[install] On Debian/Ubuntu: install python3-venv and python3-pip, then retry.")
+            raise SystemExit(1) from exc
     else:
         print(f"[install] Using existing virtualenv at {venv_dir}")
 
-    print("[install] Upgrading pip")
-    _run([str(venv_python), "-m", "pip", "install", "--upgrade", "pip"])
+    _ensure_pip(venv_python)
+
+    print("[install] Upgrading pip/setuptools/wheel")
+    _run([str(venv_python), "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"])
 
     print("[install] Installing requirements.txt")
     _run([str(venv_python), "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")])

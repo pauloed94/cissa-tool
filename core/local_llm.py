@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 import os
 import time
+import gc
 
 import torch
 
@@ -28,6 +29,35 @@ from .config import (
 _MODEL_CACHE: Dict[str, Tuple[Any, Any]] = {}
 _VLLM_CACHE: Dict[str, Any] = {}
 _EMBED_CACHE: Dict[str, Tuple[Any, Any]] = {}
+
+
+def hard_cleanup() -> None:
+    """Best-effort cleanup to release VRAM between model runs."""
+    # Shut down vLLM engines if present
+    for _, llm in list(_VLLM_CACHE.items()):
+        try:
+            shutdown = getattr(llm, "shutdown", None)
+            if callable(shutdown):
+                shutdown()
+        except Exception:
+            pass
+    _VLLM_CACHE.clear()
+    _MODEL_CACHE.clear()
+    _EMBED_CACHE.clear()
+
+    try:
+        if torch.distributed.is_available() and torch.distributed.is_initialized():
+            torch.distributed.destroy_process_group()
+    except Exception:
+        pass
+
+    try:
+        torch.cuda.empty_cache()
+        torch.cuda.synchronize()
+    except Exception:
+        pass
+
+    gc.collect()
 
 def _resolve_device(requested: str) -> str:
     """Resolve requested device to an available backend (cuda/mps/cpu)."""

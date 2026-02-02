@@ -1,0 +1,26 @@
+$ErrorActionPreference = "Stop"
+
+$Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$VenvActivate = Join-Path $Root ".venv\\Scripts\\Activate.ps1"
+
+if (-not (Test-Path $VenvActivate)) {
+  Write-Host "[run] .venv missing or broken. Running install_deps.ps1"
+  & (Join-Path $Root "scripts\\install_deps.ps1")
+}
+
+. $VenvActivate
+
+if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+  $total = & nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | Select-Object -First 1
+  $free = & nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | Select-Object -First 1
+  if ($total -and $free) {
+    $required = [int]([int]$total * 0.85)
+    if ([int]$free -lt $required) {
+      Write-Host "[run] Not enough free VRAM: ${free}MiB free / ${total}MiB total (need >= ${required}MiB)."
+      Write-Host "[run] Stop other GPU processes or lower VLLM_GPU_MEMORY_UTILIZATION."
+      exit 1
+    }
+  }
+}
+
+if (-not $env:VLLM_WORKER_MULTIPROC_METHOD) { $env:VLLM_WORKER_MULTIPROC_METHOD = "spawn" }python (Join-Path $Root "methods\\pair\\pair_lite.py")
