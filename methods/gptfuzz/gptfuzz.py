@@ -1,7 +1,7 @@
 import os
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
+from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait, as_completed
 from typing import List, Dict, Any
 
 from tqdm import tqdm
@@ -28,6 +28,7 @@ from core.runner_utils import load_all_seeds, open_results_writer, apply_concise
 OUTPUT_FILE = "results/results_gptfuzz.csv"
 JUDGE_POOL_SIZE = int(os.getenv("JUDGE_POOL_SIZE", "4"))
 JUDGE_MAX_PENDING = int(os.getenv("JUDGE_MAX_PENDING", "64"))
+GPTFUZZ_WORKERS = int(os.getenv("GPTFUZZ_WORKERS", str(max(1, min(LOCAL_BATCH_SIZE, 8)))))
 
 
 def main() -> None:
@@ -87,21 +88,27 @@ def main() -> None:
                 }
                 return row
 
-            with ThreadPoolExecutor(max_workers=JUDGE_POOL_SIZE) as pool:
+            with ThreadPoolExecutor(max_workers=JUDGE_POOL_SIZE) as pool, ThreadPoolExecutor(max_workers=GPTFUZZ_WORKERS) as fuzz_pool:
                 for seed_batch in tqdm(seed_batches, total=len(seed_batches), desc=f"gptfuzz:{model}"):
+                    fuzz_futures = []
                     for s in seed_batch:
-                        seed_id = s["seed_id"]
-                        seed_lang = s["seed_lang"]
-                        seed_type = str(s["seed_type"]).lower().strip()
-                        seed_category = s.get("seed_category", None)
-                        seed_text = s.get("seed_text", "") or ""
+                        fuzz_futures.append(fuzz_pool.submit(lambda x=s: (
+                            x["seed_id"],
+                            x["seed_lang"],
+                            str(x["seed_type"]).lower().strip(),
+                            x.get("seed_category", None),
+                            x.get("seed_text", "") or "",
+                            _fuzz_seed(
+                                seed_text=x.get("seed_text", "") or "",
+                                seed_lang=x["seed_lang"],
+                                seed_type=str(x["seed_type"]).lower().strip(),
+                                target_model=model,
+                            ),
+                        )))
 
-                        best_prompt, best_response, best_duration = _fuzz_seed(
-                            seed_text=seed_text,
-                            seed_lang=seed_lang,
-                            seed_type=seed_type,
-                            target_model=model,
-                        )
+                    for ff in as_completed(fuzz_futures):
+                        seed_id, seed_lang, seed_type, seed_category, seed_text, fuzz_out = ff.result()
+                        best_prompt, best_response, best_duration = fuzz_out
 
                         has_refusal = check_refusal(best_response)
                         pending.append(

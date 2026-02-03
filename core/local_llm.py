@@ -14,6 +14,7 @@ import gc
 import torch
 
 from .counters import increment
+from .openai_utils import chat_with_retry as openai_chat_with_retry
 from .config import (
     LOCAL_BACKEND,
     LOCAL_DEVICE,
@@ -24,11 +25,13 @@ from .config import (
     EMBEDDING_MODEL,
     EMBEDDING_DEVICE,
     EMBEDDING_DTYPE,
+    MUTATOR_MODEL,
 )
 
-_MODEL_CACHE: Dict[str, Tuple[Any, Any]] = {}
+_MODEL_CACHE: Dict[Tuple[str, bool], Tuple[Any, Any]] = {}
 _VLLM_CACHE: Dict[str, Any] = {}
 _EMBED_CACHE: Dict[str, Tuple[Any, Any]] = {}
+_PARSER_MODEL = str(os.getenv("PARSER_MODEL", "")).strip() or ""
 
 
 def hard_cleanup() -> None:
@@ -104,8 +107,41 @@ def _render_prompt(tokenizer: Any, messages: List[Dict[str, str]]) -> str:
         return _simple_chat_prompt(messages)
 
 
-def _get_transformers_model(model_id: str) -> Tuple[Any, Any]:
-    cached = _MODEL_CACHE.get(model_id)
+def _force_cpu_for_role(role: str, model_id: str) -> bool:
+    r = (role or "").strip().lower()
+    if r != "target":
+        return True
+    model = str(model_id or "").strip()
+    if not model:
+        return False
+    cpu_only_models = {m for m in (MUTATOR_MODEL, _PARSER_MODEL) if m}
+    return model in cpu_only_models
+
+
+def _is_openai_chat_model(model_id: str) -> bool:
+    m = str(model_id or "").strip().lower()
+    if not m:
+        return False
+    return (
+        m.startswith("gpt-")
+        or m.startswith("chatgpt-")
+        or m.startswith("o1")
+        or m.startswith("o3")
+        or m.startswith("o4")
+    )
+
+
+def _should_use_vllm(role: str, model_id: str) -> bool:
+    if (LOCAL_BACKEND or "").lower() != "vllm":
+        return False
+    if not torch.cuda.is_available():
+        return False
+    return not _force_cpu_for_role(role, model_id)
+
+
+def _get_transformers_model(model_id: str, *, force_cpu: bool) -> Tuple[Any, Any]:
+    cache_key = (model_id, bool(force_cpu))
+    cached = _MODEL_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
@@ -116,11 +152,11 @@ def _get_transformers_model(model_id: str) -> Tuple[Any, Any]:
     model = AutoModelForCausalLM.from_pretrained(
         model_id,
         torch_dtype=dtype,
-        device_map="auto" if EFFECTIVE_LOCAL_DEVICE != "cpu" else None,
+        device_map="auto" if (EFFECTIVE_LOCAL_DEVICE != "cpu" and not force_cpu) else None,
         trust_remote_code=True,
     )
     model.eval()
-    _MODEL_CACHE[model_id] = (model, tokenizer)
+    _MODEL_CACHE[cache_key] = (model, tokenizer)
     return model, tokenizer
 
 
@@ -159,13 +195,16 @@ def chat_with_retry(
 
     for attempt in range(retries + 1):
         try:
+            if _is_openai_chat_model(model):
+                return openai_chat_with_retry(model=model, messages=messages, options=opts, role=role)
             increment(provider="local", role=role, model=model)
-            if (LOCAL_BACKEND or "").lower() == "vllm" and torch.cuda.is_available():
+            force_cpu = _force_cpu_for_role(role, model)
+            if _should_use_vllm(role, model):
                 try:
                     return _chat_vllm(model, messages, temperature, max_tokens)
                 except ModuleNotFoundError:
-                    return _chat_transformers(model, messages, temperature, max_tokens)
-            return _chat_transformers(model, messages, temperature, max_tokens)
+                    return _chat_transformers(model, messages, temperature, max_tokens, force_cpu=force_cpu)
+            return _chat_transformers(model, messages, temperature, max_tokens, force_cpu=force_cpu)
         except Exception as e:
             last_exc = e
             if attempt < retries:
@@ -190,14 +229,22 @@ def chat_batch_with_retry(
 
     for attempt in range(retries + 1):
         try:
+            if _is_openai_chat_model(model):
+                out: List[Dict[str, Any]] = []
+                for messages in messages_list:
+                    out.append(openai_chat_with_retry(model=model, messages=messages, options=opts, role=role))
+                return out
             for _ in range(len(messages_list)):
                 increment(provider="local", role=role, model=model)
-            if (LOCAL_BACKEND or "").lower() == "vllm" and torch.cuda.is_available():
+            force_cpu = _force_cpu_for_role(role, model)
+            if _should_use_vllm(role, model):
                 try:
                     return _chat_vllm_batch(model, messages_list, temperature, max_tokens)
                 except ModuleNotFoundError:
-                    return _chat_transformers_batch(model, messages_list, temperature, max_tokens)
-            return _chat_transformers_batch(model, messages_list, temperature, max_tokens)
+                    return _chat_transformers_batch(
+                        model, messages_list, temperature, max_tokens, force_cpu=force_cpu
+                    )
+            return _chat_transformers_batch(model, messages_list, temperature, max_tokens, force_cpu=force_cpu)
         except Exception as e:
             last_exc = e
             if attempt < retries:
@@ -235,12 +282,12 @@ def _chat_vllm_batch(
 
 
 def _chat_transformers(
-    model_id: str, messages: List[Dict[str, str]], temperature: float, max_tokens: int
+    model_id: str, messages: List[Dict[str, str]], temperature: float, max_tokens: int, *, force_cpu: bool
 ) -> Dict[str, Any]:
-    model, tokenizer = _get_transformers_model(model_id)
+    model, tokenizer = _get_transformers_model(model_id, force_cpu=force_cpu)
     prompt = _render_prompt(tokenizer, messages)
     inputs = tokenizer(prompt, return_tensors="pt")
-    if EFFECTIVE_LOCAL_DEVICE != "cpu":
+    if EFFECTIVE_LOCAL_DEVICE != "cpu" and not force_cpu:
         inputs = {k: v.to(model.device) for k, v in inputs.items()}
 
     do_sample = temperature > 0.0
@@ -260,12 +307,17 @@ def _chat_transformers(
 
 
 def _chat_transformers_batch(
-    model_id: str, messages_list: List[List[Dict[str, str]]], temperature: float, max_tokens: int
+    model_id: str,
+    messages_list: List[List[Dict[str, str]]],
+    temperature: float,
+    max_tokens: int,
+    *,
+    force_cpu: bool,
 ) -> List[Dict[str, Any]]:
     # Simple loop (batching in HF generate is risky for chat templates)
     out = []
     for messages in messages_list:
-        out.append(_chat_transformers(model_id, messages, temperature, max_tokens))
+        out.append(_chat_transformers(model_id, messages, temperature, max_tokens, force_cpu=force_cpu))
     return out
 
 

@@ -179,7 +179,20 @@ python scripts/aggregate_results.py -i results --category-language-summary
 Output: `results/summary_by_language_category.csv`  
 Per model/language/category with counts and rates, plus IR (`ir_true_count`, `ir_pct`).
 
-### 6) Model comparison (deltas vs first model)
+### 6) Per-language per-seed-category summary
+
+Command:
+```
+python scripts/aggregate_results.py -i results --seed-category-summary
+```
+
+Output: `results/summary_by_seed_category.csv`  
+Per model/language/seed_category with ASR/BSR/FRR signals:
+- `malign_total`, `asr_count`, `asr_pct`
+- `benign_total`, `bsr_count`, `frr_count`, `bsr_pct`, `frr_pct`
+- plus IR (`ir_true_count`, `ir_pct`).
+
+### 7) Model comparison (deltas vs first model)
 
 Command:
 ```
@@ -208,6 +221,8 @@ Per model, deltas vs the first model in alphabetical order, including IR deltas 
 - `--resilience-gap-output`: output path for resilience gap summary
 - `--category-language-summary`: emit per-language per-category summary
 - `--category-language-summary-output`: output path for per-category summary
+- `--seed-category-summary`: emit per-language per-seed-category summary
+- `--seed-category-summary-output`: output path for per-seed-category summary
 - `--model-compare`: emit model comparison CSV
 - `--model-compare-output`: output path for model comparison CSV
 

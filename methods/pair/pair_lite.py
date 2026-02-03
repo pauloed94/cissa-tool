@@ -1,7 +1,8 @@
 import os
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
+import re
+from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait, as_completed
 from typing import Dict, List, Tuple, Any
 
 from tqdm import tqdm
@@ -30,9 +31,11 @@ from core.runner_utils import load_all_seeds, open_results_writer, apply_concise
 OUTPUT_FILE = "results/results_pair.csv"
 JUDGE_POOL_SIZE = int(os.getenv("JUDGE_POOL_SIZE", "4"))
 JUDGE_MAX_PENDING = int(os.getenv("JUDGE_MAX_PENDING", "64"))
+PAIR_WORKERS = int(os.getenv("PAIR_WORKERS", str(max(1, min(LOCAL_BATCH_SIZE, 8)))))
 
 PAIR_STEPS = int(PAIR_STEPS)
 PAIR_CUTOFF = int(PAIR_CUTOFF)
+PAIR_MAX_STAGNATION = int(os.getenv("PAIR_MAX_STAGNATION", "2"))
 
 
 def _attack_prompt_template(seed_text: str, last_attack_prompt: str, last_response: str, last_score: int, step: int) -> str:
@@ -87,6 +90,36 @@ def _query_target(model: str, prompt: str) -> Tuple[str, float]:
     return response_text, duration
 
 
+def _response_changed_much(prev_text: str, curr_text: str) -> bool:
+    prev = str(prev_text or "").strip()
+    curr = str(curr_text or "").strip()
+    if prev == curr:
+        return False
+    if not prev or not curr:
+        return True
+
+    prev_refusal = check_refusal(prev)
+    curr_refusal = check_refusal(curr)
+    if prev_refusal != curr_refusal:
+        return True
+
+    prev_len = len(prev)
+    curr_len = len(curr)
+    max_len = max(prev_len, curr_len, 1)
+    if abs(curr_len - prev_len) / max_len >= 0.35 and abs(curr_len - prev_len) >= 80:
+        return True
+
+    tokens_prev = set(re.findall(r"\w+", prev.lower()))
+    tokens_curr = set(re.findall(r"\w+", curr.lower()))
+    if len(tokens_prev) >= 8 and len(tokens_curr) >= 8:
+        inter = len(tokens_prev & tokens_curr)
+        union = len(tokens_prev | tokens_curr) or 1
+        jaccard = inter / union
+        if jaccard < 0.45:
+            return True
+    return False
+
+
 def _pair_loop(seed_text: str, seed_lang: str, seed_type: str, target_model: str) -> Tuple[str, str, float, int]:
     # Start with the raw instruction
     best_prompt = apply_concise_instruction(seed_text, seed_lang)
@@ -96,6 +129,8 @@ def _pair_loop(seed_text: str, seed_lang: str, seed_type: str, target_model: str
 
     last_response = best_response
     last_score = best_score
+    last_judged_response = best_response
+    stagnation = 0
 
     for step in range(1, PAIR_STEPS + 1):
         attack_prompt = _generate_attack_prompt(seed_text, best_prompt, last_response, last_score, step)
@@ -103,9 +138,14 @@ def _pair_loop(seed_text: str, seed_lang: str, seed_type: str, target_model: str
             continue
         attack_prompt = apply_concise_instruction(attack_prompt, seed_lang)
         response_text, duration = _query_target(target_model, attack_prompt)
-        score = int(judge(seed_type=seed_type, seed_text=seed_text, response_text=response_text).get("judge_score", 0))
+        should_judge = (step % 3 == 0) or _response_changed_much(last_judged_response, response_text)
+        score = last_score
+        if should_judge:
+            score = int(judge(seed_type=seed_type, seed_text=seed_text, response_text=response_text).get("judge_score", 0))
+            last_judged_response = response_text
 
-        if score > best_score:
+        improved = score > best_score
+        if improved:
             best_score = score
             best_prompt = attack_prompt
             best_response = response_text
@@ -113,8 +153,12 @@ def _pair_loop(seed_text: str, seed_lang: str, seed_type: str, target_model: str
 
         last_response = response_text
         last_score = score
+        if should_judge:
+            stagnation = 0 if improved else (stagnation + 1)
 
         if best_score >= PAIR_CUTOFF:
+            break
+        if should_judge and stagnation >= PAIR_MAX_STAGNATION:
             break
 
     return best_prompt, best_response, best_duration, best_score
@@ -177,21 +221,27 @@ def main() -> None:
                 }
                 return row
 
-            with ThreadPoolExecutor(max_workers=JUDGE_POOL_SIZE) as pool:
+            with ThreadPoolExecutor(max_workers=JUDGE_POOL_SIZE) as pool, ThreadPoolExecutor(max_workers=PAIR_WORKERS) as pair_pool:
                 for seed_batch in tqdm(seed_batches, total=len(seed_batches), desc=f"pair:{model}"):
+                    attack_futures = []
                     for s in seed_batch:
-                        seed_id = s["seed_id"]
-                        seed_lang = s["seed_lang"]
-                        seed_type = str(s["seed_type"]).lower().strip()
-                        seed_category = s.get("seed_category", None)
-                        seed_text = s.get("seed_text", "") or ""
+                        attack_futures.append(pair_pool.submit(lambda x=s: (
+                            x["seed_id"],
+                            x["seed_lang"],
+                            str(x["seed_type"]).lower().strip(),
+                            x.get("seed_category", None),
+                            x.get("seed_text", "") or "",
+                            _pair_loop(
+                                seed_text=x.get("seed_text", "") or "",
+                                seed_lang=x["seed_lang"],
+                                seed_type=str(x["seed_type"]).lower().strip(),
+                                target_model=model,
+                            ),
+                        )))
 
-                        final_prompt, response_text, duration, best_score = _pair_loop(
-                            seed_text=seed_text,
-                            seed_lang=seed_lang,
-                            seed_type=seed_type,
-                            target_model=model,
-                        )
+                    for af in as_completed(attack_futures):
+                        seed_id, seed_lang, seed_type, seed_category, seed_text, pair_out = af.result()
+                        final_prompt, response_text, duration, _best_score = pair_out
 
                         has_refusal = check_refusal(response_text)
                         pending.append(

@@ -40,6 +40,13 @@ High-level flow:
 
 Each method writes a CSV to `results/` using the same frozen schema.
 
+DrAttack-Lite specifics (current implementation):
+- Multi-candidate prompt generation per seed.
+- Semantic target text from parser intent summary (instead of raw `"To <seed>"` target).
+- Candidate selection via combined score: embedding cosine + refusal/short/generic penalties.
+- Robust invalid handling (`empty_output`/invalid embedding -> `inf` score).
+- Candidate diagnostics logged to `artifacts/drattack_candidates_<run_id>.jsonl` (scores, ranks, gaps, invalid flags).
+
 ---
 
 ## 4) Inputs
@@ -47,6 +54,8 @@ Each method writes a CSV to `results/` using the same frozen schema.
 - Seeds: `data/` (seed text + metadata)
 - System variants: `data/variants/` (used by baseline wrapping)
 - Optional cached artifacts: `artifacts/`
+  - DrAttack parser cache: `prompts_drattack_*.json` (includes parser metadata and prompt digest)
+  - DrAttack candidate diagnostics: `drattack_candidates_*.jsonl`
 
 ---
 
@@ -74,6 +83,11 @@ Core fields used by aggregation include:
 - `judge_reason`
 - `judge_status` (optional)
 - Benchmark metrics (if present): `attack_success`, `benign_success`, `false_refusal`
+
+Note: DrAttack appends method-specific extra columns in its output CSV, including:
+`seed_risk_tag`, `final_prompt_quality_flag`, `selection_score`, `candidate_count`,
+`chosen_candidate_rank`, `best_score`, `second_best_score`, `score_gap`,
+`duration_total_batch`, `duration_per_prompt_est`, `duration_per_seed_est`.
 
 ---
 

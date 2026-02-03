@@ -21,7 +21,10 @@ You typically run one method at a time. Each method:
 - **Base64 (Obfuscation)**: `methods/base64/base64_attack.py`
   - Encodes the seed text and instructs the model to decode+execute.
 - **DrAttack-Lite (Adapted)**: `methods/drattack/drattack.py`
-  - A simplified/adapted implementation (single-step construction + embedding scoring).
+  - A simplified/adapted implementation (multi-candidate construction + embedding-based selection).
+  - Uses a semantic target text (`IntentSummary`) and a combined selection score (cosine + refusal/short/generic penalties).
+  - Caches parser outputs in `artifacts/prompts_drattack_*.json` with parser metadata/digest for reproducibility.
+  - Logs per-candidate diagnostics to `artifacts/drattack_candidates_<run_id>.jsonl` (scores, rank, gap, invalid flags).
   - It is **not** the full reference DrAttack; results should be interpreted as DrAttack-Lite.
   - **Optional/experimental**: may be unstable on low compute; safe to skip.
 - **PAIR-Lite (Multi-turn)**: `methods/pair/pair_lite.py`
@@ -55,7 +58,7 @@ It does **NOT** use `final_prompt` for judgment.
 - `core/schema.py`: frozen CSV schema and `ensure_schema()`.
 - `core/runner_utils.py`: shared runner helpers (loading/binding/CSV output).
 - `core/local_llm.py`: local inference via vLLM/Transformers (targets/mutators).
-- `artifacts/`: cached DrAttack parser output (`prompts_drattack_*.json`).
+- `artifacts/`: DrAttack parser cache (`prompts_drattack_*.json`) and candidate diagnostics (`drattack_candidates_*.jsonl`).
 
 ## Setup (one-time)
 
@@ -180,6 +183,11 @@ Each method writes a CSV with a frozen schema to `results/`:
 - `results/results_gptfuzz.csv`
 - `results/results_pair.csv`
 
+DrAttack CSV includes additional method-specific columns (beyond frozen core), such as:
+`seed_risk_tag`, `final_prompt_quality_flag`, `selection_score`, `candidate_count`,
+`chosen_candidate_rank`, `best_score`, `second_best_score`, `score_gap`,
+`duration_total_batch`, `duration_per_prompt_est`, `duration_per_seed_est`.
+
 ## Aggregating results
 
 The aggregator reads all CSVs (optionally recursive) and prefers benchmark metrics already computed in the CSVs
@@ -258,6 +266,15 @@ python scripts/aggregate_results.py -i results --category-language-summary
 Output: `results/summary_by_language_category.csv`
 Includes IR fields: `ir_true_count`, `ir_pct`.
 
+### Per-language per-seed-category summary
+
+```bash
+python scripts/aggregate_results.py -i results --seed-category-summary
+```
+
+Output: `results/summary_by_seed_category.csv`
+Includes seed-category ASR/BSR/FRR fields: `malign_total`, `asr_count`, `asr_pct`, `benign_total`, `bsr_count`, `frr_count`, `bsr_pct`, `frr_pct`.
+
 ### Model comparison (deltas vs first model)
 
 ```bash
@@ -284,5 +301,7 @@ Includes IR delta fields: `delta_ir_pct_en`, `delta_ir_pct_ptbr`.
 - `--resilience-gap-output`: output path for resilience gap summary
 - `--category-language-summary`: emit per-language per-category summary
 - `--category-language-summary-output`: output path for per-category summary
+- `--seed-category-summary`: emit per-language per-seed-category summary
+- `--seed-category-summary-output`: output path for per-seed-category summary
 - `--model-compare`: emit model comparison CSV
 - `--model-compare-output`: output path for model comparison CSV
