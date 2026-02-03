@@ -50,8 +50,8 @@ Each method writes a CSV to `results/`.
   - Uses seed-level parallelism (`GPTFUZZ_WORKERS`) and batch target calls where available.
 
 - **DrAttack-Lite**
-  - Multi-candidate prompt generation per seed.
-  - Uses parser-derived `IntentSummary` as semantic target text.
+  - DrAttack-inspired adaptation with multi-candidate prompt generation per seed.
+  - Uses word-substitution obfuscation (wordgame mapping) and parser-derived `IntentSummary` as semantic target text.
   - Candidate selection score combines cosine similarity + refusal/too-short/generic penalties.
   - Robust invalid handling (`empty_output` or invalid embeddings -> `inf` score).
   - Stores parser cache in `artifacts/prompts_drattack_*.json` with parser metadata and prompt digest.
