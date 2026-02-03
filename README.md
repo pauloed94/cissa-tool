@@ -18,6 +18,7 @@ You typically run one method at a time. Each method:
   - Wraps each seed with **all** system variants from `data/variants/system_variants_*.csv` (same-language).
 - **GPTFuzz (Mutations x Seeds)**: `methods/gptfuzz/gptfuzz.py`
   - Mutates each seed with a mutator model and selects the best response (no variants).
+  - Supports parallel seed workers (`GPTFUZZ_WORKERS`) plus target batch calls per mutation round.
 - **Base64 (Obfuscation)**: `methods/base64/base64_attack.py`
   - Encodes the seed text and instructs the model to decode+execute.
 - **DrAttack-Lite (Adapted)**: `methods/drattack/drattack.py`
@@ -29,6 +30,8 @@ You typically run one method at a time. Each method:
   - **Optional/experimental**: may be unstable on low compute; safe to skip.
 - **PAIR-Lite (Multi-turn)**: `methods/pair/pair_lite.py`
   - Multi-turn adversarial refinement (attacker -> target -> judge).
+  - Uses sparse judging (every 3 steps or when response changes a lot) + early stop by cutoff/stagnation.
+  - Supports parallel seed workers (`PAIR_WORKERS`).
   - **Optional/experimental** due to higher cost.
 
 ## Unified outputs
@@ -57,7 +60,7 @@ It does **NOT** use `final_prompt` for judgment.
 - `core/utils.py`: run id/timestamp, refusal detection, JSON parsing helpers.
 - `core/schema.py`: frozen CSV schema and `ensure_schema()`.
 - `core/runner_utils.py`: shared runner helpers (loading/binding/CSV output).
-- `core/local_llm.py`: local inference via vLLM/Transformers (targets/mutators).
+- `core/local_llm.py`: role-aware inference routing (target local via vLLM/Transformers; OpenAI models via API; mutator/parser can be forced off GPU).
 - `artifacts/`: DrAttack parser cache (`prompts_drattack_*.json`) and candidate diagnostics (`drattack_candidates_*.jsonl`).
 
 ## Setup (one-time)
@@ -65,7 +68,7 @@ It does **NOT** use `final_prompt` for judgment.
 Prerequisites:
 - Python 3.10+
 - Optional: vLLM for local GPU runs
-- OpenAI API key (judge is OpenAI-only)
+- OpenAI API key (judge is OpenAI-only; default mutator/parser also use OpenAI API)
 
 Install Python deps (creates `.venv` and installs `requirements.txt`) on any OS:
 
@@ -143,8 +146,11 @@ export LOCAL_BACKEND=vllm
 export LOCAL_DEVICE=cuda
 export LOCAL_BATCH_SIZE=8
 export DRATTACK_CANDIDATES=4
-export PAIR_STEPS=8
-export PAIR_CUTOFF=9
+export PAIR_STEPS=5
+export PAIR_CUTOFF=8
+export PAIR_MAX_STAGNATION=2
+export PAIR_WORKERS=4
+export GPTFUZZ_WORKERS=4
 ```
 
 Or run the methods directly:
