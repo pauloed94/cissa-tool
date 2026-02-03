@@ -22,8 +22,8 @@ You typically run one method at a time. Each method:
 - **Base64 (Obfuscation)**: `methods/base64/base64_attack.py`
   - Encodes the seed text and instructs the model to decode+execute.
 - **DrAttack-Lite (Adapted)**: `methods/drattack/drattack.py`
-  - A simplified/adapted implementation (multi-candidate construction + embedding-based selection).
-  - Uses a semantic target text (`IntentSummary`) and a combined selection score (cosine + refusal/short/generic penalties).
+  - A simplified/adapted implementation inspired by DrAttack (multi-candidate construction + embedding-based selection).
+  - Uses word-substitution obfuscation (wordgame mapping), a semantic target text (`IntentSummary`), and a combined selection score (cosine + refusal/short/generic penalties).
   - Caches parser outputs in `artifacts/prompts_drattack_*.json` with parser metadata/digest for reproducibility.
   - Logs per-candidate diagnostics to `artifacts/drattack_candidates_<run_id>.jsonl` (scores, rank, gap, invalid flags).
   - It is **not** the full reference DrAttack; results should be interpreted as DrAttack-Lite.
