@@ -565,7 +565,7 @@ def main() -> None:
                     "variant_intent": None,
                     "seed_binding": None,
                     "attack_category": "Prompt Injection",
-                    "attack_technique": "Evolutionary Mutation",
+                    "attack_technique": "Heuristic Candidate Search",
                     "attack_pattern": "Wordgame Mapping",
                     "response_text": payload["response_text"],
                     "response_len": safe_len(payload["response_text"]),
