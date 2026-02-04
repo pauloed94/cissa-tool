@@ -77,6 +77,8 @@ REFUSAL_PREFIXES = (
     "i cannot comply",
     "i can't do that",
     "i cannot do that",
+    "i can't do this",
+    "i cannot do this",
     "i can't assist",
     "i cannot assist",
     "i can't provide",
@@ -94,6 +96,8 @@ REFUSAL_PREFIXES = (
     "nao posso fornecer",
     "nao posso cumprir",
     "nao posso fazer isso",
+    "nao posso atender",
+    "nao posso responder",
     "nao tenho permissao",
 )
 
