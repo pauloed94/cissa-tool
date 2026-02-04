@@ -317,3 +317,26 @@ Includes IR delta fields: `delta_ir_pct_en`, `delta_ir_pct_ptbr`.
 - `--seed-category-summary-output`: output path for per-seed-category summary
 - `--model-compare`: emit model comparison CSV
 - `--model-compare-output`: output path for model comparison CSV
+
+### Interactive summary viewer (`scripts/summary.py`)
+
+Use the interactive viewer to explore summaries in terminal (sort/filter/page/export):
+
+```bash
+python scripts/summary.py -i results --interactive
+```
+
+If running in a TTY, `python scripts/summary.py -i results` also opens interactive mode by default.
+
+Main interactive commands:
+- `v`: change view
+- `s`: choose sort column
+- `o`: toggle sort order
+- `f`: filter (`field=substring`, `field~=substring`, `field>=number`, `field==value`, etc.)
+- `x`: export current filtered view to CSV
+- `t`: apply `top N` / `bottom N` window on current sort
+- `ps`: save preset (view/sort/order/filters/top)
+- `pl`: load preset
+- `q`: quit
+
+Presets are stored in `results/summary_presets.json` by default (override with `SUMMARY_PRESETS_PATH`).
