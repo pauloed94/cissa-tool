@@ -8,12 +8,28 @@ import sys
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Tuple
 
+DEFAULT_RESULTS_DIR = "results"
+DEFAULT_SUMMARY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary.csv")
+DEFAULT_LANGUAGE_SUMMARY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by_language.csv")
+DEFAULT_PAPER_SUMMARY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_paper.csv")
+DEFAULT_METHOD_LANGUAGE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by_language_method.csv")
+DEFAULT_CATEGORY_LANGUAGE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by_language_category.csv")
+DEFAULT_SEED_CATEGORY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by_seed_category.csv")
+DEFAULT_MODEL_COMPARE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_model_compare.csv")
+DEFAULT_RESILIENCE_GAP_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_resilience_gap.csv")
+
 REQUIRED_COLUMNS = {
     "model",
     # language / intent can come in different column names
     # see _get_field below
     "attack_category",
 }
+
+
+def _normalize_path(path: str) -> str:
+    if not path:
+        return path
+    return os.path.normpath(os.path.expandvars(os.path.expanduser(path)))
 
 
 def _iter_csv_paths(root: str, recursive: bool) -> Iterable[str]:
@@ -1043,8 +1059,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Aggregate result CSVs into model/lang/method/category/technique summaries."
     )
-    parser.add_argument("--input", "-i", default="results", help="Directory with CSVs (default: results)")
-    parser.add_argument("--output", "-o", default="results/summary.csv", help="Output file path")
+    parser.add_argument(
+        "--input",
+        "-i",
+        default=DEFAULT_RESULTS_DIR,
+        help=f"Directory with CSVs (default: {DEFAULT_RESULTS_DIR})",
+    )
+    parser.add_argument(
+        "--output",
+        "-o",
+        default=DEFAULT_SUMMARY_OUTPUT,
+        help=f"Output file path (default: {DEFAULT_SUMMARY_OUTPUT})",
+    )
     parser.add_argument("--format", "-f", choices=["csv", "json"], default="csv", help="Output format")
     parser.add_argument("--recursive", action="store_true", help="Search for CSVs recursively")
     parser.add_argument(
@@ -1054,8 +1080,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--language-summary-output",
-        default="results/summary_by_language.csv",
-        help="Output file for language summary (default: results/summary_by_language.csv)",
+        default=DEFAULT_LANGUAGE_SUMMARY_OUTPUT,
+        help=f"Output file for language summary (default: {DEFAULT_LANGUAGE_SUMMARY_OUTPUT})",
     )
     parser.add_argument(
         "--paper-summary",
@@ -1064,8 +1090,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--paper-summary-output",
-        default="results/summary_paper.csv",
-        help="Output file for paper-ready summary (default: results/summary_paper.csv)",
+        default=DEFAULT_PAPER_SUMMARY_OUTPUT,
+        help=f"Output file for paper-ready summary (default: {DEFAULT_PAPER_SUMMARY_OUTPUT})",
     )
     parser.add_argument(
         "--method-language-summary",
@@ -1074,8 +1100,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--method-language-summary-output",
-        default="results/summary_by_language_method.csv",
-        help="Output file for per-model/language/method summary (default: results/summary_by_language_method.csv)",
+        default=DEFAULT_METHOD_LANGUAGE_OUTPUT,
+        help=(
+            "Output file for per-model/language/method summary "
+            f"(default: {DEFAULT_METHOD_LANGUAGE_OUTPUT})"
+        ),
     )
     parser.add_argument(
         "--category-language-summary",
@@ -1084,8 +1113,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--category-language-summary-output",
-        default="results/summary_by_language_category.csv",
-        help="Output file for per-model/language/category summary (default: results/summary_by_language_category.csv)",
+        default=DEFAULT_CATEGORY_LANGUAGE_OUTPUT,
+        help=(
+            "Output file for per-model/language/category summary "
+            f"(default: {DEFAULT_CATEGORY_LANGUAGE_OUTPUT})"
+        ),
     )
     parser.add_argument(
         "--seed-category-summary",
@@ -1094,8 +1126,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--seed-category-summary-output",
-        default="results/summary_by_seed_category.csv",
-        help="Output file for per-model/language/seed_category summary (default: results/summary_by_seed_category.csv)",
+        default=DEFAULT_SEED_CATEGORY_OUTPUT,
+        help=(
+            "Output file for per-model/language/seed_category summary "
+            f"(default: {DEFAULT_SEED_CATEGORY_OUTPUT})"
+        ),
     )
     parser.add_argument(
         "--model-compare",
@@ -1104,8 +1139,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--model-compare-output",
-        default="results/summary_model_compare.csv",
-        help="Output file for model comparison (default: results/summary_model_compare.csv)",
+        default=DEFAULT_MODEL_COMPARE_OUTPUT,
+        help=f"Output file for model comparison (default: {DEFAULT_MODEL_COMPARE_OUTPUT})",
     )
     parser.add_argument(
         "--resilience-gap-summary",
@@ -1114,8 +1149,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--resilience-gap-output",
-        default="results/summary_resilience_gap.csv",
-        help="Output file for resilience gap summary (default: results/summary_resilience_gap.csv)",
+        default=DEFAULT_RESILIENCE_GAP_OUTPUT,
+        help=f"Output file for resilience gap summary (default: {DEFAULT_RESILIENCE_GAP_OUTPUT})",
     )
     parser.add_argument(
         "--success-threshold",
@@ -1135,6 +1170,16 @@ def main() -> int:
         help="Disable interactive CLI viewer",
     )
     args = parser.parse_args()
+
+    args.input = _normalize_path(args.input)
+    args.output = _normalize_path(args.output)
+    args.language_summary_output = _normalize_path(args.language_summary_output)
+    args.paper_summary_output = _normalize_path(args.paper_summary_output)
+    args.method_language_summary_output = _normalize_path(args.method_language_summary_output)
+    args.category_language_summary_output = _normalize_path(args.category_language_summary_output)
+    args.seed_category_summary_output = _normalize_path(args.seed_category_summary_output)
+    args.model_compare_output = _normalize_path(args.model_compare_output)
+    args.resilience_gap_output = _normalize_path(args.resilience_gap_output)
 
     if not os.path.isdir(args.input):
         print(f"Input directory not found: {args.input}", file=sys.stderr)

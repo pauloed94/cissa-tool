@@ -231,6 +231,11 @@ only emit CSV/JSON outputs.
 `scripts/summary.py` accepts the same flags as `scripts/aggregate_results.py` plus
 `--interactive` (force) and `--no-interactive` (disable).
 
+Windows paths are supported for all input/output flags. Example:
+```
+python scripts/summary.py -i "C:\\data\\results" -o "C:\\data\\summary.csv"
+```
+
 ## CLI flags
 
 - `--input`, `-i`: input directory (default: `results`)
