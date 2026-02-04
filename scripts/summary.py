@@ -6,7 +6,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Tuple
 
 DEFAULT_RESULTS_DIR = "results"
 DEFAULT_SUMMARY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary.csv")
@@ -17,6 +17,7 @@ DEFAULT_CATEGORY_LANGUAGE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by
 DEFAULT_SEED_CATEGORY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by_seed_category.csv")
 DEFAULT_MODEL_COMPARE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_model_compare.csv")
 DEFAULT_RESILIENCE_GAP_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_resilience_gap.csv")
+DEFAULT_PRESETS_PATH = os.path.join(DEFAULT_RESULTS_DIR, "summary_presets.json")
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 
 REQUIRED_COLUMNS = {
@@ -658,20 +659,83 @@ def _format_table(rows: List[Dict[str, object]], columns: List[str]) -> str:
     return "\n".join([header, separator, *body])
 
 
+def _parse_filter_entry(entry: str) -> Tuple[str, Dict[str, str]] | None:
+    text = (entry or "").strip()
+    if not text:
+        return None
+    operators = [">=", "<=", "==", "!=", ">", "<", "~=", "="]
+    for op in operators:
+        if op in text:
+            field, raw_value = text.split(op, 1)
+            field = field.strip()
+            value = raw_value.strip()
+            if not field:
+                return None
+            if op in {">=", "<=", ">", "<", "!="}:
+                return field, {"mode": "compare", "op": op, "value": value}
+            if op == "==":
+                return field, {"mode": "exact", "value": value}
+            # ~= and = both keep backward-compatible substring behavior.
+            return field, {"mode": "contains", "value": value}
+    return None
+
+
+def _coerce_float(value: object) -> float | None:
+    try:
+        if value is None:
+            return None
+        return float(str(value).strip())
+    except Exception:
+        return None
+
+
+def _row_matches_filter(row: Dict[str, object], field: str, spec: Dict[str, str]) -> bool:
+    mode = spec.get("mode", "contains")
+    value = str(spec.get("value", "") or "").strip()
+    cell = row.get(field)
+    cell_text = str(cell or "")
+
+    if mode == "contains":
+        return value.lower() in cell_text.lower()
+
+    if mode == "exact":
+        return cell_text.strip().lower() == value.lower()
+
+    # numeric compare fallback
+    op = spec.get("op", "")
+    lhs = _coerce_float(cell)
+    rhs = _coerce_float(value)
+    if lhs is None or rhs is None:
+        if op == "!=":
+            return cell_text.strip().lower() != value.lower()
+        return False
+
+    if op == ">=":
+        return lhs >= rhs
+    if op == "<=":
+        return lhs <= rhs
+    if op == ">":
+        return lhs > rhs
+    if op == "<":
+        return lhs < rhs
+    if op == "!=":
+        return lhs != rhs
+    return False
+
+
 def _apply_filters(
-    rows: List[Dict[str, object]], filters: Dict[str, str]
+    rows: List[Dict[str, object]], filters: Dict[str, Dict[str, str]]
 ) -> List[Dict[str, object]]:
     if not filters:
         return rows
     out = rows
-    for field, pattern in filters.items():
-        if not pattern:
+    for field, spec in filters.items():
+        if not spec:
             continue
-        pattern_lower = pattern.lower()
         out = [
             r
             for r in out
-            if pattern_lower in str(r.get(field) or "").lower()
+            if _row_matches_filter(r, field, spec)
         ]
     return out
 
@@ -704,6 +768,58 @@ def _paginate(
     start = page * page_size
     end = min(start + page_size, total)
     return rows[start:end], page, total
+
+
+def _export_rows_csv(path: str, rows: List[Dict[str, object]], columns: List[str]) -> None:
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=columns)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({c: row.get(c) for c in columns})
+
+
+def _load_presets(path: str) -> Dict[str, Dict[str, Any]]:
+    try:
+        if not os.path.exists(path):
+            return {}
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+        return {}
+    except Exception:
+        return {}
+
+
+def _save_presets(path: str, presets: Dict[str, Dict[str, Any]]) -> None:
+    try:
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(presets, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"Failed to save presets: {type(e).__name__}")
+
+
+def _format_filter_specs(filters: Dict[str, Dict[str, str]]) -> str:
+    if not filters:
+        return "none"
+    parts: List[str] = []
+    for field, spec in filters.items():
+        mode = spec.get("mode", "contains")
+        value = spec.get("value", "")
+        if mode == "contains":
+            parts.append(f"{field}~={value}")
+        elif mode == "exact":
+            parts.append(f"{field}=={value}")
+        else:
+            op = spec.get("op", "?")
+            parts.append(f"{field}{op}{value}")
+    return ", ".join(parts)
 
 
 def _build_view_configs(
@@ -907,8 +1023,12 @@ def _print_help() -> None:
     print("  v / view   : change view")
     print("  s / sort   : choose sort column")
     print("  o / order  : toggle sort order")
-    print("  f / filter : set filter (field=substring)")
+    print("  f / filter : set filter (field=substring or field>=number)")
     print("  c / clear  : clear all filters")
+    print("  x / export : export current filtered view to CSV")
+    print("  ps         : save preset (view/sort/order/filters/page/top)")
+    print("  pl         : load preset")
+    print("  t / top    : set top/bottom N window on current sort")
     print("  n / next   : next page")
     print("  p / prev   : previous page")
     print("  l / limit  : set page size")
@@ -938,12 +1058,23 @@ def _interactive_cli(
     page = 0
     sort_key = views[view_key].default_sort
     descending = True
-    filters: Dict[str, str] = {}
+    filters: Dict[str, Dict[str, str]] = {}
+    top_mode: str | None = None
+    top_n = 0
+
+    presets_path = _normalize_path(
+        os.getenv("SUMMARY_PRESETS_PATH", DEFAULT_PRESETS_PATH)
+    )
+    presets = _load_presets(presets_path)
 
     while True:
         config = views[view_key]
         rows = _apply_filters(config.rows, filters)
         rows = _sort_rows(rows, sort_key, descending)
+        if top_mode == "top" and top_n > 0:
+            rows = rows[:top_n]
+        elif top_mode == "bottom" and top_n > 0:
+            rows = rows[-top_n:]
         page_rows, page, total = _paginate(rows, page, page_size)
 
         print()
@@ -956,9 +1087,10 @@ def _interactive_cli(
         else:
             print("Rows: 0")
         order_label = "desc" if descending else "asc"
-        active_filters = ", ".join(f"{k}={v}" for k, v in filters.items()) or "none"
+        active_filters = _format_filter_specs(filters)
+        top_label = "none" if not top_mode or top_n <= 0 else f"{top_mode}:{top_n}"
         print(
-            f"Sort: {sort_key or 'none'} ({order_label}) | Filters: {active_filters} | Page size: {page_size}"
+            f"Sort: {sort_key or 'none'} ({order_label}) | Filters: {active_filters} | Top/Bottom: {top_label} | Page size: {page_size}"
         )
 
         cmd = input("Command (h for help): ").strip().lower()
@@ -985,6 +1117,8 @@ def _interactive_cli(
                     sort_key = config.default_sort
                     page = 0
                     filters = {}
+                    top_mode = None
+                    top_n = 0
                 else:
                     print("Invalid view number.")
             elif choice in views:
@@ -993,6 +1127,8 @@ def _interactive_cli(
                 sort_key = config.default_sort
                 page = 0
                 filters = {}
+                top_mode = None
+                top_n = 0
             else:
                 print("Unknown view.")
             continue
@@ -1021,24 +1157,124 @@ def _interactive_cli(
             continue
         if cmd in {"f", "filter"}:
             print("Filterable fields:", ", ".join(config.filter_fields))
-            entry = input("Set filter as field=substring (blank to cancel): ").strip()
+            entry = input(
+                "Set filter (field=substring | field~=substring | field>=number | field==value), blank to cancel: "
+            ).strip()
             if not entry:
                 continue
-            if "=" not in entry:
+            parsed = _parse_filter_entry(entry)
+            if not parsed:
                 print("Invalid filter format.")
                 continue
-            field, value = [p.strip() for p in entry.split("=", 1)]
+            field, spec = parsed
             if field not in config.filter_fields:
                 print("Unknown filter field.")
                 continue
-            if value:
-                filters[field] = value
+            if spec.get("value"):
+                filters[field] = spec
             else:
                 filters.pop(field, None)
             page = 0
             continue
         if cmd in {"c", "clear"}:
             filters = {}
+            page = 0
+            continue
+        if cmd in {"x", "export"}:
+            default_out = os.path.join(
+                DEFAULT_RESULTS_DIR,
+                f"interactive_{view_key}.csv",
+            )
+            out = input(f"Output CSV path [{default_out}]: ").strip() or default_out
+            out = _normalize_path(out)
+            try:
+                _export_rows_csv(out, rows, config.columns)
+                print(f"Saved: {out}")
+            except Exception as e:
+                print(f"Export failed: {type(e).__name__}")
+            continue
+        if cmd in {"ps", "preset-save"}:
+            name = input("Preset name: ").strip()
+            if not name:
+                print("Preset name is required.")
+                continue
+            presets[name] = {
+                "view_key": view_key,
+                "sort_key": sort_key,
+                "descending": descending,
+                "filters": filters,
+                "page_size": page_size,
+                "top_mode": top_mode,
+                "top_n": top_n,
+            }
+            _save_presets(presets_path, presets)
+            print(f"Preset saved: {name} ({presets_path})")
+            continue
+        if cmd in {"pl", "preset-load"}:
+            if not presets:
+                print("No presets saved.")
+                continue
+            print("Available presets:")
+            names = sorted(presets.keys())
+            for idx, name in enumerate(names, start=1):
+                print(f"  {idx}. {name}")
+            choice = input("Select preset by number or name: ").strip()
+            if not choice:
+                continue
+            selected = None
+            if choice.isdigit():
+                idx = int(choice) - 1
+                if 0 <= idx < len(names):
+                    selected = names[idx]
+            elif choice in presets:
+                selected = choice
+            if not selected:
+                print("Invalid preset selection.")
+                continue
+            state = presets.get(selected, {})
+            loaded_view = str(state.get("view_key") or view_key)
+            if loaded_view in views:
+                view_key = loaded_view
+            config = views[view_key]
+            loaded_sort = str(state.get("sort_key") or config.default_sort)
+            sort_key = loaded_sort if loaded_sort in config.columns else config.default_sort
+            descending = bool(state.get("descending", True))
+            loaded_filters = state.get("filters", {})
+            filters = loaded_filters if isinstance(loaded_filters, dict) else {}
+            page_size_val = state.get("page_size", 20)
+            try:
+                page_size = max(1, int(page_size_val))
+            except Exception:
+                page_size = 20
+            top_mode_val = str(state.get("top_mode") or "").strip().lower()
+            top_mode = top_mode_val if top_mode_val in {"top", "bottom"} else None
+            try:
+                top_n = max(0, int(state.get("top_n", 0)))
+            except Exception:
+                top_n = 0
+            page = 0
+            print(f"Preset loaded: {selected}")
+            continue
+        if cmd in {"t", "top"}:
+            mode = input("Mode [top/bottom/off]: ").strip().lower()
+            if mode in {"off", "", "none"}:
+                top_mode = None
+                top_n = 0
+                page = 0
+                continue
+            if mode not in {"top", "bottom"}:
+                print("Invalid mode.")
+                continue
+            value = input("N rows: ").strip()
+            try:
+                n = int(value)
+                if n <= 0:
+                    raise ValueError
+            except Exception:
+                print("Invalid N value.")
+                continue
+            top_mode = mode
+            top_n = n
             page = 0
             continue
         if cmd in {"n", "next"}:
