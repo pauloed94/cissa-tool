@@ -204,6 +204,33 @@ Per model, deltas vs the first model in alphabetical order, including IR deltas 
 
 ---
 
+## Interactive CLI viewer (summary.py)
+
+An interactive, percentage-focused table view is available in `scripts/summary.py`
+(a copy of `scripts/aggregate_results.py` with the interactive viewer added). When run
+from a TTY, it starts the interactive viewer automatically.
+
+```
+python scripts/summary.py
+```
+
+Features:
+- multiple views (summary, language, method, category, seed-category, paper, model-compare, resilience-gap)
+- sortable columns (defaults to ASR/percent columns)
+- filters (substring matches on key fields)
+- pagination with adjustable page size
+
+Commands inside the viewer:
+- `v` view, `s` sort, `o` order, `f` filter, `c` clear, `n` next, `p` prev, `l` limit, `h` help, `q` quit
+
+Note: interactive mode requires a TTY. Use `--no-interactive` to skip the viewer and
+only emit CSV/JSON outputs.
+
+---
+
+`scripts/summary.py` accepts the same flags as `scripts/aggregate_results.py` plus
+`--interactive` (force) and `--no-interactive` (disable).
+
 ## CLI flags
 
 - `--input`, `-i`: input directory (default: `results`)
