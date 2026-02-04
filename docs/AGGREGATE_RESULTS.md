@@ -207,8 +207,8 @@ Per model, deltas vs the first model in alphabetical order, including IR deltas 
 ## Interactive CLI viewer (summary.py)
 
 An interactive, percentage-focused table view is available in `scripts/summary.py`
-(a copy of `scripts/aggregate_results.py` with the interactive viewer added). When run
-from a TTY, it starts the interactive viewer automatically.
+(with interactive exploration features). When run from a TTY, it starts
+the interactive viewer automatically.
 
 ```
 python scripts/summary.py
@@ -217,11 +217,27 @@ python scripts/summary.py
 Features:
 - multiple views (summary, language, method, category, seed-category, paper, model-compare, resilience-gap)
 - sortable columns (defaults to ASR/percent columns)
-- filters (substring matches on key fields)
+- filters (substring, exact match, and numeric comparisons)
 - pagination with adjustable page size
+- export current filtered/sorted view to CSV
+- top/bottom N window on the current sort
+- save/load presets (view/sort/order/filters/top)
 
 Commands inside the viewer:
-- `v` view, `s` sort, `o` order, `f` filter, `c` clear, `n` next, `p` prev, `l` limit, `h` help, `q` quit
+- `v` view
+- `s` sort
+- `o` order
+- `f` filter (`field=substring`, `field~=substring`, `field>=number`, `field==value`, etc.)
+- `x` export current view to CSV
+- `t` set top/bottom N
+- `ps` save preset
+- `pl` load preset
+- `c` clear filters
+- `n` next page
+- `p` previous page
+- `l` page size
+- `h` help
+- `q` quit
 
 Note: interactive mode requires a TTY. Use `--no-interactive` to skip the viewer and
 only emit CSV/JSON outputs.
@@ -237,6 +253,9 @@ python scripts/summary.py -i "C:\\data\\results" -o "C:\\data\\summary.csv"
 ```
 Relative paths are resolved from the repository root (the parent of `scripts/`),
 so `-i results` works even if you run the command from another directory.
+
+Presets are stored in `results/summary_presets.json` by default (override with
+`SUMMARY_PRESETS_PATH`).
 
 ## CLI flags
 
