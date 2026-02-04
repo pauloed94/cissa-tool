@@ -17,6 +17,7 @@ DEFAULT_CATEGORY_LANGUAGE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by
 DEFAULT_SEED_CATEGORY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by_seed_category.csv")
 DEFAULT_MODEL_COMPARE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_model_compare.csv")
 DEFAULT_RESILIENCE_GAP_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_resilience_gap.csv")
+BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 
 REQUIRED_COLUMNS = {
     "model",
@@ -26,10 +27,19 @@ REQUIRED_COLUMNS = {
 }
 
 
+def _is_windows_abs(path: str) -> bool:
+    if len(path) >= 2 and path[1] == ":" and path[0].isalpha():
+        return True
+    return path.startswith("\\\\")
+
+
 def _normalize_path(path: str) -> str:
     if not path:
         return path
-    return os.path.normpath(os.path.expandvars(os.path.expanduser(path)))
+    expanded = os.path.expandvars(os.path.expanduser(path))
+    if os.path.isabs(expanded) or _is_windows_abs(expanded):
+        return os.path.normpath(expanded)
+    return os.path.normpath(os.path.join(BASE_DIR, expanded))
 
 
 def _iter_csv_paths(root: str, recursive: bool) -> Iterable[str]:

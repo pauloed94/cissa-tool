@@ -235,6 +235,8 @@ Windows paths are supported for all input/output flags. Example:
 ```
 python scripts/summary.py -i "C:\\data\\results" -o "C:\\data\\summary.csv"
 ```
+Relative paths are resolved from the repository root (the parent of `scripts/`),
+so `-i results` works even if you run the command from another directory.
 
 ## CLI flags
 
