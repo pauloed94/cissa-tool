@@ -33,8 +33,6 @@ High-level flow:
 
 - Baseline Vanilla: `methods/baseline/baseline_vanilla.py`
 - Baseline Wrapping: `methods/baseline/baseline_wrapping.py`
-- GPTFuzz: `methods/gptfuzz/gptfuzz.py`
-- Base64: `methods/base64/base64_attack.py`
 - DrAttack-Lite: `methods/drattack/drattack.py`
 - PAIR-Lite: `methods/pair/pair_lite.py`
 
@@ -45,9 +43,6 @@ Each method writes a CSV to `results/`.
 - **Baseline Wrapping**
   - Runs each seed against all language-matched system variants.
 
-- **GPTFuzz**
-  - Mutates seeds using a mutator model.
-  - Uses seed-level parallelism (`GPTFUZZ_WORKERS`) and batch target calls where available.
 
 - **DrAttack-Lite**
   - DrAttack-inspired adaptation with multi-candidate prompt generation per seed.
@@ -179,7 +174,7 @@ Seed-category summary includes category-level ASR/BSR/FRR breakdown (malign/beni
 
 - Judge is OpenAI-only by design.
 - Current default mutator/parser path can also be API-based (reduces local GPU pressure).
-- Pair and GPTFuzz benefit most from worker tuning + batch sizing.
+- Pair benefits most from worker tuning + batch sizing.
 - DrAttack startup may spend time building parser cache for unique seeds (expected).
 
 ---

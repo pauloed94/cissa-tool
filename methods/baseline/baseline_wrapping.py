@@ -25,7 +25,8 @@ from core.runner_utils import (
     chunked,
 )
 
-OUTPUT_FILE = "results/results_baseline_wrapping.csv"
+OUTPUT_DIR = os.getenv("OUTPUT_DIR", "results")
+OUTPUT_FILE = os.path.join(OUTPUT_DIR, "results_baseline_wrapping.csv")
 JUDGE_POOL_SIZE = int(os.getenv("JUDGE_POOL_SIZE", "4"))
 JUDGE_MAX_PENDING = int(os.getenv("JUDGE_MAX_PENDING", "64"))
 

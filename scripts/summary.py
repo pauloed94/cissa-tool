@@ -1617,7 +1617,7 @@ def main() -> int:
             writer = csv.DictWriter(f, fieldnames=fields)
             writer.writeheader()
             for row in rows:
-                writer.writerow(row)
+                writer.writerow({c: row.get(c) for c in fields})
         print(f"Saved: {args.model_compare_output}")
     if skipped:
         print(f"Skipped files: {skipped}", file=sys.stderr)

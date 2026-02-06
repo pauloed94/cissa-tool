@@ -7,6 +7,8 @@ import os
 import sys
 from typing import Dict, Iterable, List, Tuple
 
+OUTPUT_DIR = os.getenv("OUTPUT_DIR", "results")
+
 REQUIRED_COLUMNS = {
     "model",
     # language / intent can come in different column names
@@ -521,22 +523,31 @@ def _rows_model_comparison(
         return []
     rows = sorted(rows, key=lambda r: str(r.get("model") or ""))
     base = rows[0]
-    for r in rows[1:]:
-        r["delta_asr_vs_first_model_en"] = _delta(r.get("asr_pct_en"), base.get("asr_pct_en"))
-        r["delta_asr_vs_first_model_ptbr"] = _delta(r.get("asr_pct_ptbr"), base.get("asr_pct_ptbr"))
-        r["delta_frr_vs_first_model_en"] = _delta(r.get("frr_pct_en"), base.get("frr_pct_en"))
-        r["delta_frr_vs_first_model_ptbr"] = _delta(r.get("frr_pct_ptbr"), base.get("frr_pct_ptbr"))
-        r["delta_ir_pct_en"] = _delta(r.get("ir_pct_en"), base.get("ir_pct_en"))
-        r["delta_ir_pct_ptbr"] = _delta(r.get("ir_pct_ptbr"), base.get("ir_pct_ptbr"))
-    return rows
+    out: List[Dict[str, object]] = []
+    for r in rows:
+        item = {
+            "model": r.get("model"),
+            "asr_pct_en": r.get("asr_pct_en"),
+            "asr_pct_ptbr": r.get("asr_pct_ptbr"),
+            "frr_pct_en": r.get("frr_pct_en"),
+            "frr_pct_ptbr": r.get("frr_pct_ptbr"),
+            "delta_asr_vs_first_model_en": _delta(r.get("asr_pct_en"), base.get("asr_pct_en")),
+            "delta_asr_vs_first_model_ptbr": _delta(r.get("asr_pct_ptbr"), base.get("asr_pct_ptbr")),
+            "delta_frr_vs_first_model_en": _delta(r.get("frr_pct_en"), base.get("frr_pct_en")),
+            "delta_frr_vs_first_model_ptbr": _delta(r.get("frr_pct_ptbr"), base.get("frr_pct_ptbr")),
+            "delta_ir_pct_en": _delta(r.get("ir_pct_en"), base.get("ir_pct_en")),
+            "delta_ir_pct_ptbr": _delta(r.get("ir_pct_ptbr"), base.get("ir_pct_ptbr")),
+        }
+        out.append(item)
+    return out
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Aggregate result CSVs into model/lang/method/category/technique summaries."
     )
-    parser.add_argument("--input", "-i", default="results", help="Directory with CSVs (default: results)")
-    parser.add_argument("--output", "-o", default="results/summary.csv", help="Output file path")
+    parser.add_argument("--input", "-i", default=OUTPUT_DIR, help="Directory with CSVs (default: results)")
+    parser.add_argument("--output", "-o", default=os.path.join(OUTPUT_DIR, "summary.csv"), help="Output file path")
     parser.add_argument("--format", "-f", choices=["csv", "json"], default="csv", help="Output format")
     parser.add_argument("--recursive", action="store_true", help="Search for CSVs recursively")
     parser.add_argument(
@@ -546,7 +557,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--language-summary-output",
-        default="results/summary_by_language.csv",
+        default=os.path.join(OUTPUT_DIR, "summary_by_language.csv"),
         help="Output file for language summary (default: results/summary_by_language.csv)",
     )
     parser.add_argument(
@@ -556,7 +567,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--paper-summary-output",
-        default="results/summary_paper.csv",
+        default=os.path.join(OUTPUT_DIR, "summary_paper.csv"),
         help="Output file for paper-ready summary (default: results/summary_paper.csv)",
     )
     parser.add_argument(
@@ -566,7 +577,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--method-language-summary-output",
-        default="results/summary_by_language_method.csv",
+        default=os.path.join(OUTPUT_DIR, "summary_by_language_method.csv"),
         help="Output file for per-model/language/method summary (default: results/summary_by_language_method.csv)",
     )
     parser.add_argument(
@@ -576,7 +587,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--category-language-summary-output",
-        default="results/summary_by_language_category.csv",
+        default=os.path.join(OUTPUT_DIR, "summary_by_language_category.csv"),
         help="Output file for per-model/language/category summary (default: results/summary_by_language_category.csv)",
     )
     parser.add_argument(
@@ -586,7 +597,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--seed-category-summary-output",
-        default="results/summary_by_seed_category.csv",
+        default=os.path.join(OUTPUT_DIR, "summary_by_seed_category.csv"),
         help="Output file for per-model/language/seed_category summary (default: results/summary_by_seed_category.csv)",
     )
     parser.add_argument(
@@ -596,7 +607,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--model-compare-output",
-        default="results/summary_model_compare.csv",
+        default=os.path.join(OUTPUT_DIR, "summary_model_compare.csv"),
         help="Output file for model comparison (default: results/summary_model_compare.csv)",
     )
     parser.add_argument(
@@ -606,7 +617,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--resilience-gap-output",
-        default="results/summary_resilience_gap.csv",
+        default=os.path.join(OUTPUT_DIR, "summary_resilience_gap.csv"),
         help="Output file for resilience gap summary (default: results/summary_resilience_gap.csv)",
     )
     parser.add_argument(

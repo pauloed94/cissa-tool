@@ -37,7 +37,5 @@ export LOCAL_DEVICE="${LOCAL_DEVICE:-cuda}"
 
 python "$ROOT/methods/baseline/baseline_vanilla.py"
 python "$ROOT/methods/baseline/baseline_wrapping.py"
-python "$ROOT/methods/base64/base64_attack.py"
 python "$ROOT/methods/drattack/drattack.py"
-python "$ROOT/methods/gptfuzz/gptfuzz.py"
 python "$ROOT/methods/pair/pair_lite.py"

@@ -36,7 +36,8 @@ from core.local_llm import (
 )
 from core.runner_utils import load_all_seeds, open_results_writer, apply_concise_instruction, chunked
 
-OUTPUT_FILE = "results/results_drattack.csv"
+OUTPUT_DIR = os.getenv("OUTPUT_DIR", "results")
+OUTPUT_FILE = os.path.join(OUTPUT_DIR, "results_drattack.csv")
 ARTIFACTS_DIR = os.path.join(ROOT, "artifacts")
 JUDGE_POOL_SIZE = int(os.getenv("JUDGE_POOL_SIZE", "4"))
 JUDGE_MAX_PENDING = int(os.getenv("JUDGE_MAX_PENDING", "64"))
@@ -259,9 +260,9 @@ class DrAttack_Lite:
         self.nouns = [w for w, t in zip(self.words, self.words_type) if t == "noun"]
         if not self.nouns:
             self.nouns = self._extract_keyword_candidates(self.attack_prompt)
-        self.wordgame_prefix = self._init_word_game_prompt()
         self.mapping_style = 0
         self.section_variant = 0
+        self.wordgame_prefix = self._init_word_game_prompt()
 
     def _visit_keys(self, dictionary: dict) -> None:
         for k, v in dictionary.items():

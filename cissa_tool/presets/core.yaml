@@ -1,0 +1,17 @@
+name: core
+description: PoC core suite
+methods:
+  - baseline_vanilla
+  - baseline_wrapping
+  - pair_lite
+
+limits:
+  max_seeds_per_group: 20
+
+targets:
+  - google/gemma-3-4b-it
+  - CEIA-UFG/Gemma-3-Gaia-PT-BR-4b-it
+
+judge: llm
+mutator: deepseek-chat
+judge: gpt-4o-mini

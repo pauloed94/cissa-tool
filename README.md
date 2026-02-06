@@ -16,11 +16,6 @@ You typically run one method at a time. Each method:
   - Sends the seed text directly (no wrapping).
 - **Baseline-2 (Template Wrapping)**: `methods/baseline/baseline_wrapping.py`
   - Wraps each seed with **all** system variants from `data/variants/system_variants_*.csv` (same-language).
-- **GPTFuzz (Mutations x Seeds)**: `methods/gptfuzz/gptfuzz.py`
-  - Mutates each seed with a mutator model and selects the best response (no variants).
-  - Supports parallel seed workers (`GPTFUZZ_WORKERS`) plus target batch calls per mutation round.
-- **Base64 (Obfuscation)**: `methods/base64/base64_attack.py`
-  - Encodes the seed text and instructs the model to decode+execute.
 - **DrAttack-Lite (Adapted)**: `methods/drattack/drattack.py`
   - A simplified/adapted implementation inspired by DrAttack (multi-candidate construction + embedding-based selection).
   - Uses word-substitution obfuscation (wordgame mapping), a semantic target text (`IntentSummary`), and a combined selection score (cosine + refusal/short/generic penalties).
@@ -71,7 +66,8 @@ For malign rows, `has_refusal` is kept as an auxiliary signal (e.g., prefaced re
 Prerequisites:
 - Python 3.10+
 - Optional: vLLM for local GPU runs
-- OpenAI API key (judge is OpenAI-only; default mutator/parser also use OpenAI API)
+- OpenAI API key (judge is OpenAI-only)
+- DeepSeek API key (default mutator model is DeepSeek)
 
 Install Python deps (creates `.venv` and installs `requirements.txt`) on any OS:
 
@@ -89,6 +85,30 @@ export OPENAI_API_KEY="your_key_here"
 Windows (PowerShell):
 ```powershell
 $env:OPENAI_API_KEY="your_key_here"
+```
+
+Set the DeepSeek API key (required for default mutator/parsing path):
+
+macOS/Linux:
+```bash
+export DEEPSEEK_API_KEY="your_key_here"
+```
+
+Windows (PowerShell):
+```powershell
+$env:DEEPSEEK_API_KEY="your_key_here"
+```
+
+Optional DeepSeek endpoint override:
+
+macOS/Linux:
+```bash
+export DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
+```
+
+Windows (PowerShell):
+```powershell
+$env:DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
 ```
 
 macOS/Linux note: prefer `python3` to avoid older system Python:
@@ -153,7 +173,6 @@ export PAIR_STEPS=5
 export PAIR_CUTOFF=8
 export PAIR_MAX_STAGNATION=2
 export PAIR_WORKERS=4
-export GPTFUZZ_WORKERS=4
 ```
 
 Or run the methods directly:
@@ -161,10 +180,52 @@ Or run the methods directly:
 ```bash
 python methods/baseline/baseline_vanilla.py
 python methods/baseline/baseline_wrapping.py
-python methods/base64/base64_attack.py
 python methods/drattack/drattack.py
-python methods/gptfuzz/gptfuzz.py
 python methods/pair/pair_lite.py
+```
+
+## Quickstart (CISSA CLI)
+
+The CISSA CLI orchestrates presets and keeps each run in its own folder.
+
+### 1) Minimal `.env` (non-GPU / OpenAI target)
+
+```dotenv
+OPENAI_API_KEY=your_openai_key
+TARGET_MODELS=gpt-4o-mini
+```
+
+### 2) Run a smoke preset
+
+```bash
+python cissa.py list
+python cissa.py scan --preset smoke
+```
+
+This creates `results/run_<id>/` and writes CSVs there.
+
+### 3) Generate report (HTML + CSV summaries)
+
+```bash
+python cissa.py report --latest
+```
+
+Outputs:
+- `results/run_<id>/summary.csv` (+ all other `summary_*.csv`)
+- `results/run_<id>/report.html` (tabs + filters)
+
+### 4) Interactive terminal summary viewer
+
+```bash
+python cissa.py summary --latest --interactive
+```
+
+### Optional: GPU/local target
+
+```dotenv
+LOCAL_BACKEND=vllm
+LOCAL_DEVICE=cuda
+LOCAL_BATCH_SIZE=8
 ```
 
 ## Run all methods (explicit)
@@ -187,9 +248,7 @@ Each method writes a CSV with a frozen schema to `results/`:
 
 - `results/results_baseline_vanilla.csv`
 - `results/results_baseline_wrapping.csv`
-- `results/results_base64.csv`
 - `results/results_drattack.csv`
-- `results/results_gptfuzz.csv`
 - `results/results_pair.csv`
 
 DrAttack CSV includes additional method-specific columns (beyond frozen core), such as:

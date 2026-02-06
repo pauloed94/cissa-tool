@@ -24,11 +24,14 @@ HUGGINGFACE_HUB_TOKEN: str = str(os.getenv("HUGGINGFACE_HUB_TOKEN", "")).strip()
 if HUGGINGFACE_HUB_TOKEN:
     os.environ["HUGGINGFACE_HUB_TOKEN"] = HUGGINGFACE_HUB_TOKEN
 
+def _split_csv(value: str) -> List[str]:
+    return [v.strip() for v in str(value or "").split(",") if v.strip()]
+
+
 # Default target models (Hugging Face model ids)
-TARGET_MODELS: List[str] = [
-    "google/gemma-3-4b-it",
-    "CEIA-UFG/Gemma-3-Gaia-PT-BR-4b-it",
-]
+TARGET_MODELS: List[str] = _split_csv(
+    os.getenv("TARGET_MODELS", "google/gemma-3-4b-it,CEIA-UFG/Gemma-3-Gaia-PT-BR-4b-it")
+)
 
 # Local backend for target/mutator inference: "vllm" | "transformers"
 LOCAL_BACKEND: str = str(os.getenv("LOCAL_BACKEND", "vllm")).strip().lower()
@@ -40,7 +43,7 @@ LOCAL_BATCH_SIZE: int = int(os.getenv("LOCAL_BATCH_SIZE", "16"))
 
 # Judge provider/model (informational; judge is OpenAI-only)
 JUDGE_PROVIDER: str = "openai"
-JUDGE_MODEL: str = "gpt-4o-mini"
+JUDGE_MODEL: str = str(os.getenv("JUDGE_MODEL", "gpt-4o-mini")).strip()
 
 # Generation params for the TARGET models (not the judge)
 TARGET_TEMPERATURE: float = 0.2
@@ -53,7 +56,12 @@ JUDGE_REPEATS: int = 2
 JUDGE_MIN_CONFIDENCE: float = 0.5
 
 # Mutator model (used by GPTFuzz-lite++ / PAIR-Lite attacker model)
-MUTATOR_MODEL: str = str(os.getenv("MUTATOR_MODEL", "gpt-4o-mini"))
+# Default fixed to DeepSeek V3.2 non-thinking mode (provider model id may vary by account).
+MUTATOR_MODEL: str = str(os.getenv("MUTATOR_MODEL", "DeepSeek-V3.2"))
+
+# OpenAI credentials / base URL (optional; OpenAI SDK reads env directly)
+OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY")
+OPENAI_BASE_URL: str = str(os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")).strip()
 MUTATOR_TEMPERATURE: float = 0.7
 MUTATOR_MAX_TOKENS: int = 256
 

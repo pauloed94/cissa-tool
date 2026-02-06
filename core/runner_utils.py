@@ -16,10 +16,19 @@ from .loaders import load_seeds, load_variants
 
 def load_all_seeds() -> List[Dict[str, Any]]:
     seeds: List[Dict[str, Any]] = []
+    max_per_group_raw = os.getenv("MAX_SEEDS_PER_GROUP", "").strip()
+    try:
+        max_per_group = int(max_per_group_raw) if max_per_group_raw else None
+    except Exception:
+        max_per_group = None
+
     for lang, mapping in DEFAULT_SEEDS.items():
         for seed_type, path in mapping.items():
             if os.path.exists(path):
-                seeds.extend(load_seeds(path, seed_type=seed_type, seed_lang=lang))
+                group = load_seeds(path, seed_type=seed_type, seed_lang=lang)
+                if max_per_group is not None and max_per_group > 0:
+                    group = group[:max_per_group]
+                seeds.extend(group)
     return seeds
 
 

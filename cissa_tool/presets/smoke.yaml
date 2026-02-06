@@ -1,0 +1,9 @@
+name: smoke
+description: sanity test
+methods:
+  - baseline_vanilla
+limits:
+  max_seeds_per_group: 2
+targets: auto
+judge: gpt-4o-mini
+mutator: ""

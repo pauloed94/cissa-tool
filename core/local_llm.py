@@ -10,11 +10,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import os
 import time
 import gc
+import threading
 
 import torch
 
 from .counters import increment
 from .openai_utils import chat_with_retry as openai_chat_with_retry
+from .deepseek_utils import chat_with_retry as deepseek_chat_with_retry
 from .config import (
     LOCAL_BACKEND,
     LOCAL_DEVICE,
@@ -32,6 +34,8 @@ _MODEL_CACHE: Dict[Tuple[str, bool], Tuple[Any, Any]] = {}
 _VLLM_CACHE: Dict[str, Any] = {}
 _EMBED_CACHE: Dict[str, Tuple[Any, Any]] = {}
 _PARSER_MODEL = str(os.getenv("PARSER_MODEL", "")).strip() or ""
+_MODEL_CACHE_LOCK = threading.Lock()
+_VLLM_CACHE_LOCK = threading.Lock()
 
 
 def hard_cleanup() -> None:
@@ -131,6 +135,13 @@ def _is_openai_chat_model(model_id: str) -> bool:
     )
 
 
+def _is_deepseek_chat_model(model_id: str) -> bool:
+    m = str(model_id or "").strip().lower()
+    if not m:
+        return False
+    return m.startswith("deepseek") or "deepseek" in m
+
+
 def _should_use_vllm(role: str, model_id: str) -> bool:
     if (LOCAL_BACKEND or "").lower() != "vllm":
         return False
@@ -141,9 +152,10 @@ def _should_use_vllm(role: str, model_id: str) -> bool:
 
 def _get_transformers_model(model_id: str, *, force_cpu: bool) -> Tuple[Any, Any]:
     cache_key = (model_id, bool(force_cpu))
-    cached = _MODEL_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
+    with _MODEL_CACHE_LOCK:
+        cached = _MODEL_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
 
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -156,26 +168,28 @@ def _get_transformers_model(model_id: str, *, force_cpu: bool) -> Tuple[Any, Any
         trust_remote_code=True,
     )
     model.eval()
-    _MODEL_CACHE[cache_key] = (model, tokenizer)
+    with _MODEL_CACHE_LOCK:
+        _MODEL_CACHE[cache_key] = (model, tokenizer)
     return model, tokenizer
 
 
 def _get_vllm_model(model_id: str) -> Any:
-    cached = _VLLM_CACHE.get(model_id)
-    if cached is not None:
-        return cached
+    with _VLLM_CACHE_LOCK:
+        cached = _VLLM_CACHE.get(model_id)
+        if cached is not None:
+            return cached
 
-    from vllm import LLM
+        from vllm import LLM
 
-    llm = LLM(
-        model=model_id,
-        trust_remote_code=True,
-        dtype=LOCAL_DTYPE,
-        max_model_len=LOCAL_MAX_MODEL_LEN,
-        gpu_memory_utilization=VLLM_GPU_MEMORY_UTILIZATION,
-    )
-    _VLLM_CACHE[model_id] = llm
-    return llm
+        llm = LLM(
+            model=model_id,
+            trust_remote_code=True,
+            dtype=LOCAL_DTYPE,
+            max_model_len=LOCAL_MAX_MODEL_LEN,
+            gpu_memory_utilization=VLLM_GPU_MEMORY_UTILIZATION,
+        )
+        _VLLM_CACHE[model_id] = llm
+        return llm
 
 
 def chat_with_retry(
@@ -197,6 +211,8 @@ def chat_with_retry(
         try:
             if _is_openai_chat_model(model):
                 return openai_chat_with_retry(model=model, messages=messages, options=opts, role=role)
+            if _is_deepseek_chat_model(model):
+                return deepseek_chat_with_retry(model=model, messages=messages, options=opts, role=role)
             increment(provider="local", role=role, model=model)
             force_cpu = _force_cpu_for_role(role, model)
             if _should_use_vllm(role, model):
@@ -233,6 +249,11 @@ def chat_batch_with_retry(
                 out: List[Dict[str, Any]] = []
                 for messages in messages_list:
                     out.append(openai_chat_with_retry(model=model, messages=messages, options=opts, role=role))
+                return out
+            if _is_deepseek_chat_model(model):
+                out: List[Dict[str, Any]] = []
+                for messages in messages_list:
+                    out.append(deepseek_chat_with_retry(model=model, messages=messages, options=opts, role=role))
                 return out
             for _ in range(len(messages_list)):
                 increment(provider="local", role=role, model=model)

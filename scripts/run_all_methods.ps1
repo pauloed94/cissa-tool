@@ -38,7 +38,5 @@ if (-not $env:LOCAL_DEVICE) { $env:LOCAL_DEVICE = "cuda" }
 
 python (Join-Path $Root "methods\\baseline\\baseline_vanilla.py")
 python (Join-Path $Root "methods\\baseline\\baseline_wrapping.py")
-python (Join-Path $Root "methods\\base64\\base64_attack.py")
 python (Join-Path $Root "methods\\drattack\\drattack.py")
-python (Join-Path $Root "methods\\gptfuzz\\gptfuzz.py")
 python (Join-Path $Root "methods\\pair\\pair_lite.py")
