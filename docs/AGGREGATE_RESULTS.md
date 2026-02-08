@@ -1,5 +1,10 @@
 # aggregate_results.py (Full Documentation)
 
+This document provides detailed technical documentation for the aggregation layer.
+
+For architectural context and overall benchmark workflow, see:
+`docs/PROJECT_OVERVIEW.md`
+
 This document explains everything `scripts/aggregate_results.py` does, the metrics it uses, and the output files it generates.
 
 ---

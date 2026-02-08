@@ -4,6 +4,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV_ACTIVATE="$ROOT/.venv/bin/activate"
 
+CODE_SWITCH=0
+for arg in "$@"; do
+  case "$arg" in
+    --code-switch|--codeswitch|--pair-codeswitch)
+      CODE_SWITCH=1
+      ;;
+  esac
+done
+
 if [[ ! -f "$VENV_ACTIVATE" ]]; then
   echo "[run] .venv missing or broken. Running install_deps.sh"
   bash "$ROOT/scripts/install_deps.sh"
@@ -26,6 +35,12 @@ fi
 
 if [[ -z "${VLLM_WORKER_MULTIPROC_METHOD:-}" ]]; then
   export VLLM_WORKER_MULTIPROC_METHOD=spawn
+fi
+
+if (( CODE_SWITCH == 1 )); then
+  export PAIR_CODE_SWITCH_PTBR_ONLY=1
+  export PAIR_OUTPUT_SUFFIX=_code_switching
+  echo "[run] PAIR code-switching enabled (PAIR_CODE_SWITCH_PTBR_ONLY=1)"
 fi
 
 python "$ROOT/methods/pair/pair_lite.py"

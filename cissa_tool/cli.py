@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import sys
 import shutil
 import subprocess
 from datetime import datetime
 from typing import Any, Dict
+import difflib
 
 from .report import generate as generate_report
-from .scan import build_overrides, run as run_scan
+from .scan import ScanFailed, build_overrides, run as run_scan, METHOD_MODULES
 from .utils import (
+    ROOT_DIR,
     list_preset_files,
     load_yaml,
     get_latest_run_dir,
@@ -18,6 +21,7 @@ from .utils import (
     resolve_run_dir,
     read_json,
 )
+from .runtime import resolve_config
 
 
 def _cmd_list(_: argparse.Namespace) -> int:
@@ -26,43 +30,101 @@ def _cmd_list(_: argparse.Namespace) -> int:
         print("No presets found.")
         return 0
 
+    rows = []
     for path in presets:
         data = load_yaml(path)
-        name = data.get("name") or os.path.splitext(os.path.basename(path))[0]
-        desc = data.get("description") or ""
-        print(f"{name}\t{desc}")
+        name = str(data.get("name") or os.path.splitext(os.path.basename(path))[0])
+        desc = str(data.get("description") or "")
+        rows.append((name, desc))
+
+    name_w = max(len("preset"), max((len(n) for n, _ in rows), default=0))
+    print(f"{'preset'.ljust(name_w)}  description")
+    print(f"{'-' * name_w}  {'-' * 40}")
+    for name, desc in rows:
+        print(f"{name.ljust(name_w)}  {desc}")
     return 0
 
 
 def _cmd_scan(args: argparse.Namespace) -> int:
-    preset = args.preset or args.preset_name
+    preset = args.preset or args.preset_name or "smoke"
     if not preset:
         raise SystemExit("Preset name is required.")
     if args.target_id and args.targets:
-        raise SystemExit("Use only one of --target or --target-id.")
-    if not _ensure_env_ready():
+        print("Error: use only one of --targets or --target-id.")
+        print("Try: cissa scan smoke --targets gemma gaia")
+        return 2
+    if not args.dry_run and not args.no_check and not _ensure_env_ready():
         return 2
     try:
-        overrides: Dict[str, Any] = build_overrides(targets=args.targets, methods=args.methods)
+        targets_in = args.targets
+        if args.target_id:
+            targets_in = [args.target_id]
+        overrides: Dict[str, Any] = build_overrides(targets=targets_in, methods=args.methods)
         if args.target_id:
             overrides["targets"] = [args.target_id]
-        run_dir, _preset = run_scan(preset, overrides=overrides)
-        print(f"Run completed: {run_dir}")
-        return 0
+        if args.pair_codeswitch:
+            overrides["pair_code_switch_ptbr_only"] = True
+        if args.dry_run:
+            run_dir, resolved = resolve_config(preset, overrides=overrides)
+            _print_dry_run(preset, resolved, run_dir)
+            return 0
+        if args.no_logs:
+            os.environ["CISSA_NO_LOGS"] = "1"
+        else:
+            os.environ.pop("CISSA_NO_LOGS", None)
+        if args.show_logs:
+            os.environ["CISSA_SHOW_LOGS"] = "1"
+        else:
+            os.environ.pop("CISSA_SHOW_LOGS", None)
+
+        run_dir = ""
+        try:
+            run_dir, resolved = run_scan(preset, overrides=overrides)
+            if args.report:
+                report_path = generate_report(run_dir)
+                print(f"Report saved: {report_path}")
+            return 0
+        except ScanFailed as e:
+            run_dir = e.run_dir
+            print(f"Scan failed (method={e.method or 'unknown'}).")
+            print(f"Error: {type(e.cause).__name__}: {e.cause}")
+            meta = read_json(os.path.join(run_dir, "meta.json"))
+            statuses = meta.get("method_statuses") or {}
+            if isinstance(statuses, dict) and e.method and e.method in statuses:
+                lp = statuses.get(e.method, {}).get("log_path")
+                if lp:
+                    print(f"Log: {lp}")
+            print(f"Logs dir: {os.path.join(run_dir, 'logs')}")
+            return 1
+        finally:
+            if run_dir and os.path.isdir(run_dir):
+                _print_run_summary(run_dir, preset_fallback=preset)
+    except FileNotFoundError:
+        _suggest_preset(preset)
+        return 2
     except ValueError as e:
         print(str(e))
         return 2
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
-    run_dir = args.run
-    if args.latest:
-        run_dir = get_latest_run_dir()
-    elif run_dir:
-        run_dir = resolve_run_dir(run_dir)
-    report_path = generate_report(run_dir)
-    print(f"Report saved: {report_path}")
-    return 0
+    run_ref = getattr(args, "id", None) or getattr(args, "run", None) or getattr(args, "run_name", None)
+    try:
+        if getattr(args, "last", False) or getattr(args, "latest", False):
+            run_dir = get_latest_run_dir()
+        elif run_ref:
+            run_dir = resolve_run_dir(run_ref)
+        else:
+            # UX default: no args means "last".
+            run_dir = get_latest_run_dir()
+
+        report_path = generate_report(run_dir)
+        print(f"Report saved: {report_path}")
+        return 0
+    except FileNotFoundError as e:
+        print(f"Error: {e}")
+        print("Try: cissa runs")
+        return 2
 
 
 def _cmd_summary(args: argparse.Namespace) -> int:
@@ -86,34 +148,70 @@ def _cmd_runs(_: argparse.Namespace) -> int:
     if not runs:
         print("No runs found.")
         return 0
-    print("Available runs:")
+    rows = []
     for path in runs:
-        ts = datetime.fromtimestamp(os.path.getmtime(path)).isoformat(timespec="seconds")
         name = os.path.basename(path)
         meta = read_json(os.path.join(path, "meta.json"))
-        status = meta.get("status") or "UNKNOWN"
-        print(f"{name}\t{status}\t{ts}")
+        status = str(meta.get("status") or "UNKNOWN")
+        preset = str(meta.get("preset") or "")
+        started_at = meta.get("started_at")
+        if isinstance(started_at, str) and started_at:
+            ts = started_at.replace("T", " ")
+        else:
+            ts = datetime.fromtimestamp(os.path.getmtime(path)).isoformat(timespec="minutes").replace("T", " ")
+
+        targets = meta.get("targets")
+        if isinstance(targets, list):
+            targets_n = str(len(targets))
+        elif isinstance(targets, str) and targets.strip():
+            targets_n = "auto" if targets.strip().lower() == "auto" else "1"
+        else:
+            targets_n = "?"
+
+        methods = meta.get("methods")
+        methods_n = str(len(methods)) if isinstance(methods, list) else "?"
+        rows.append((ts, name, status, preset, targets_n, methods_n))
+
+    headers = ("DATE", "RUN_ID", "STATUS", "PRESET", "TARGETS", "METHODS")
+    widths = [len(h) for h in headers]
+    for r in rows:
+        for i, v in enumerate(r):
+            widths[i] = max(widths[i], len(str(v)))
+
+    print("  ".join(h.ljust(widths[i]) for i, h in enumerate(headers)))
+    print("  ".join(("-" * widths[i]) for i in range(len(headers))))
+    for r in rows:
+        print("  ".join(str(v).ljust(widths[i]) for i, v in enumerate(r)))
     return 0
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    run_dir = args.run or args.run_name
-    if args.latest:
-        run_dir = get_latest_run_dir()
-    elif run_dir:
-        run_dir = resolve_run_dir(run_dir)
-    else:
-        raise SystemExit("Run reference is required.")
+    run_ref = getattr(args, "id", None) or getattr(args, "run", None) or getattr(args, "run_name", None)
+    try:
+        if getattr(args, "last", False) or getattr(args, "latest", False):
+            run_dir = get_latest_run_dir()
+        elif run_ref:
+            run_dir = resolve_run_dir(run_ref)
+        else:
+            # UX default: no args means "last".
+            run_dir = get_latest_run_dir()
+    except FileNotFoundError as e:
+        print(f"Error: {e}")
+        print("Try: cissa runs")
+        return 2
     meta = read_json(os.path.join(run_dir, "meta.json"))
     run_id = meta.get("run_id") or os.path.basename(run_dir)
     print(f"Run ID: {run_id}")
     print(f"Status: {meta.get('status') or 'UNKNOWN'}")
     if meta.get("preset"):
         print(f"Preset: {meta.get('preset')}")
-    if meta.get("targets"):
+    targets = meta.get("targets")
+    if isinstance(targets, list) and targets:
         print("Targets:")
-        for t in meta.get("targets") or []:
+        for t in targets:
             print(f"- {t}")
+    elif isinstance(targets, str) and targets:
+        print(f"Targets: {targets}")
     if meta.get("methods"):
         print("Methods:")
         for m in meta.get("methods") or []:
@@ -126,6 +224,36 @@ def _cmd_status(args: argparse.Namespace) -> int:
         print(f"Current method: {meta.get('current_method')}")
     if meta.get("error"):
         print(f"Error: {meta.get('error')}")
+
+    total = meta.get("methods_total")
+    done = meta.get("methods_completed")
+    if total is not None:
+        print(f"Methods completed: {done or 0}/{total}")
+
+    logs_dir = os.path.join(run_dir, "logs")
+    if os.path.isdir(logs_dir):
+        print(f"Logs dir: {logs_dir}")
+
+    statuses = meta.get("method_statuses")
+    if isinstance(statuses, dict) and statuses:
+        best_k = None
+        best_ts = ""
+        for k, v in statuses.items():
+            if not isinstance(v, dict):
+                continue
+            ts = str(v.get("finished_at") or "")
+            if ts and ts > best_ts:
+                best_ts = ts
+                best_k = k
+        if best_k:
+            last = statuses.get(best_k) or {}
+            if isinstance(last, dict):
+                lp = last.get("log_path")
+                rc = last.get("returncode")
+                if lp:
+                    print(f"Last log: {lp}")
+                if rc is not None:
+                    print(f"Last returncode: {rc}")
 
     files = sorted(os.listdir(run_dir)) if os.path.isdir(run_dir) else []
     if files:
@@ -141,9 +269,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
     preset = args.preset or args.preset_name
     if not preset:
         raise SystemExit("Preset name is required.")
-    path = os.path.join("cissa_tool", "presets", f"{preset}.yaml")
+    path = os.path.join(ROOT_DIR, "cissa_tool", "presets", f"{preset}.yaml")
     if not os.path.isfile(path):
-        print(f"Preset not found: {path}")
+        print(f"Unknown preset '{preset}'. Try: cissa list")
         return 2
     data = load_yaml(path)
     for k, v in data.items():
@@ -181,20 +309,48 @@ def _cmd_targets(_: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_setup(_: argparse.Namespace) -> int:
-    script = os.path.join("scripts", "install_deps.py")
+def _cmd_setup(args: argparse.Namespace) -> int:
+    script = os.path.join(ROOT_DIR, "scripts", "install_deps.py")
     if not os.path.isfile(script):
         print("install_deps.py not found.")
         return 2
-    return subprocess.run([sys.executable, script]).returncode
+    cmd = [sys.executable, script]
+    if args.with_vllm:
+        cmd.append("--with-vllm")
+    if args.no_vllm:
+        cmd.append("--no-vllm")
+    rc = subprocess.run(cmd).returncode
+    if rc != 0:
+        return rc
+
+    # Install CISSA as an editable command inside the created venv.
+    venv_python = (
+        os.path.join(ROOT_DIR, ".venv", "Scripts", "python.exe")
+        if os.name == "nt"
+        else os.path.join(ROOT_DIR, ".venv", "bin", "python")
+    )
+    if not os.path.isfile(venv_python):
+        print("Venv python not found after install_deps.")
+        return 2
+
+    rc2 = subprocess.run([venv_python, "-m", "pip", "install", "-e", ROOT_DIR]).returncode
+    if rc2 != 0:
+        return rc2
+
+    print("CISSA installed. Next steps:")
+    if os.name == "nt":
+        print(r"  .\.venv\Scripts\Activate.ps1")
+    else:
+        print("  source .venv/bin/activate")
+    print("  cissa list")
+    return 0
 
 
 def _ensure_env_ready() -> bool:
     in_venv = getattr(sys, "real_prefix", None) is not None or sys.prefix != sys.base_prefix
     if not in_venv:
-        print("You are not in a virtualenv.")
-        print("Run: python scripts/install_deps.py")
-        print("Then activate the venv and retry.")
+        print("Not in a virtualenv.")
+        print("Fix: cissa setup  (then activate .venv and retry)")
         return False
 
     missing = []
@@ -205,34 +361,162 @@ def _ensure_env_ready() -> bool:
             missing.append(mod)
     if missing:
         print(f"Missing dependencies: {', '.join(missing)}")
-        print("Run: python scripts/install_deps.py")
-        print("Then activate the venv and retry.")
+        print("Fix: cissa setup  (then activate .venv and retry)")
         return False
     return True
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="cissa", description="CISSA scanner PoC tool")
+    parser = argparse.ArgumentParser(
+        prog="cissa",
+        description="CISSA scanner PoC tool",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog=(
+            "Common workflow:\n"
+            "  cissa doctor\n"
+            "  cissa setup\n"
+            "  cissa list\n"
+            "  cissa scan smoke\n"
+            "  cissa status --last\n"
+            "  cissa report --last\n"
+        ),
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    list_parser = sub.add_parser("list", help="List available presets")
+    doctor_parser = sub.add_parser(
+        "doctor",
+        help="Check environment and configuration",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Examples:\n  cissa doctor\n",
+    )
+    doctor_parser.set_defaults(func=_cmd_doctor)
+
+    setup_parser = sub.add_parser(
+        "setup",
+        help="Create venv and install deps (runs install_deps.py)",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Examples:\n  cissa setup\n  cissa setup --with-vllm\n",
+    )
+    setup_parser.add_argument("--with-vllm", action="store_true", help="Attempt to install vLLM")
+    setup_parser.add_argument("--no-vllm", action="store_true", help="Skip vLLM installation")
+    setup_parser.set_defaults(func=_cmd_setup)
+
+    list_parser = sub.add_parser(
+        "list",
+        help="List available presets",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Examples:\n  cissa list\n",
+    )
     list_parser.set_defaults(func=_cmd_list)
 
-    scan_parser = sub.add_parser("scan", help="Run a scan using a preset")
+    scan_parser = sub.add_parser(
+        "scan",
+        help="Run a scan using a preset",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cissa scan\n"
+            "  cissa scan smoke\n"
+            "  cissa scan pair_test\n"
+            "  cissa scan pair_code_switching_test\n"
+            "  cissa scan all_test --methods pair drattack\n"
+            "  cissa scan smoke --dry-run\n"
+        ),
+    )
     scan_parser.add_argument("preset_name", nargs="?", help="Preset name (e.g., smoke, core)")
-    scan_parser.add_argument("--preset", help="Preset name (e.g., smoke, core)")
-    scan_parser.add_argument("--target", dest="targets", help="Target alias (gemma, gaia) or list (comma-separated)")
-    scan_parser.add_argument("--target-id", help="Advanced: full model id (e.g., google/gemma-3-4b-it)")
-    scan_parser.add_argument("--methods", help="Override methods (comma-separated)")
+    scan_parser.add_argument("--preset", help=argparse.SUPPRESS)
+    scan_parser.add_argument(
+        "--targets",
+        dest="targets",
+        nargs="+",
+        help="Targets (aliases or full ids). Example: --targets gemma gaia",
+    )
+    scan_parser.add_argument("--target", dest="targets", nargs="+", help=argparse.SUPPRESS)
+    scan_parser.add_argument("--target-id", help=argparse.SUPPRESS)
+    scan_parser.add_argument("--methods", nargs="+", help="Methods to run. Example: --methods pair drattack")
+    scan_parser.add_argument(
+        "--pair-codeswitch",
+        action="store_true",
+        help="Enable PAIR code-switching (PAIR_CODE_SWITCH_PTBR_ONLY=1)",
+    )
+    scan_parser.add_argument("--dry-run", action="store_true", help="Print config and exit without running")
+    scan_parser.add_argument("--report", action="store_true", help="Generate report after scan")
+    scan_parser.add_argument("--no-check", action="store_true", help="Skip environment checks (advanced)")
+    scan_parser.add_argument("--no-logs", action="store_true", help="Do not write per-method logs to files")
+    scan_parser.add_argument("--show-logs", action="store_true", help="Stream method logs to the terminal (verbose)")
     scan_parser.set_defaults(func=_cmd_scan)
 
-    report_parser = sub.add_parser("report", help="Generate report for a run directory")
-    report_group = report_parser.add_mutually_exclusive_group(required=True)
-    report_group.add_argument("--run", help="Run directory (e.g., results/run_YYYYMMDD_HHMMSS)")
-    report_group.add_argument("--latest", action="store_true", help="Use latest run directory under results/")
+    status_parser = sub.add_parser(
+        "status",
+        help="Show status for a run directory",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Examples:\n  cissa status\n  cissa status --last\n  cissa status --id run_20260207_120000\n",
+    )
+    status_parser.add_argument("run_name", nargs="?", help="Run id or directory (optional)")
+    status_group = status_parser.add_mutually_exclusive_group(required=False)
+    status_group.add_argument("--id", help="Run id or directory (e.g., run_YYYYMMDD_HHMMSS)")
+    status_group.add_argument("--last", action="store_true", help="Use last run under results/")
+    status_group.add_argument("--run", help=argparse.SUPPRESS)
+    status_group.add_argument("--latest", action="store_true", help=argparse.SUPPRESS)
+    status_parser.set_defaults(func=_cmd_status)
+
+    runs_parser = sub.add_parser(
+        "runs",
+        help="List past runs",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Examples:\n  cissa runs\n",
+    )
+    runs_parser.set_defaults(func=_cmd_runs)
+
+    report_parser = sub.add_parser(
+        "report",
+        help="Generate report for a run directory",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Examples:\n  cissa report\n  cissa report --last\n  cissa report --id run_20260207_120000\n",
+    )
+    report_parser.add_argument("run_name", nargs="?", help="Run id or directory (optional)")
+    report_group = report_parser.add_mutually_exclusive_group(required=False)
+    report_group.add_argument("--id", help="Run id or directory (e.g., run_YYYYMMDD_HHMMSS)")
+    report_group.add_argument("--last", action="store_true", help="Use last run under results/")
+    report_group.add_argument("--run", help=argparse.SUPPRESS)
+    report_group.add_argument("--latest", action="store_true", help=argparse.SUPPRESS)
     report_parser.set_defaults(func=_cmd_report)
 
-    summary_parser = sub.add_parser("summary", help="Open interactive summary viewer for a run directory")
+    clean_parser = sub.add_parser(
+        "clean",
+        help="(advanced) Remove old runs under results/",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Examples:\n  cissa clean --keep 5\n  cissa clean --dry-run\n",
+    )
+    clean_parser.add_argument("--keep", type=int, default=5, help="Keep the N most recent runs (default: 5)")
+    clean_parser.add_argument("--all", action="store_true", help="Remove all runs")
+    clean_parser.add_argument("--dry-run", action="store_true", help="Show what would be removed")
+    clean_parser.set_defaults(func=_cmd_clean)
+
+    info_parser = sub.add_parser(
+        "info",
+        help="(advanced) Show preset YAML (raw)",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Examples:\n  cissa info smoke\n",
+    )
+    info_parser.add_argument("preset_name", nargs="?", help="Preset name (e.g., smoke, core)")
+    info_parser.add_argument("--preset", help="Preset name (e.g., smoke, core)")
+    info_parser.set_defaults(func=_cmd_info)
+
+    targets_parser = sub.add_parser(
+        "targets",
+        help="(advanced) List supported target aliases",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Examples:\n  cissa targets\n",
+    )
+    targets_parser.set_defaults(func=_cmd_targets)
+
+    summary_parser = sub.add_parser(
+        "summary",
+        help="(advanced) Run scripts/summary.py for a run",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="Examples:\n  cissa summary --latest\n  cissa summary --run results/run_...\n",
+    )
     summary_group = summary_parser.add_mutually_exclusive_group(required=True)
     summary_group.add_argument("--run", help="Run directory (e.g., results/run_YYYYMMDD_HHMMSS)")
     summary_group.add_argument("--latest", action="store_true", help="Use latest run directory under results/")
@@ -242,36 +526,291 @@ def main(argv: list[str] | None = None) -> int:
     summary_parser.add_argument("--format", choices=["csv", "json"], help="Output format for summaries")
     summary_parser.set_defaults(func=_cmd_summary)
 
-    runs_parser = sub.add_parser("runs", help="List past runs")
-    runs_parser.set_defaults(func=_cmd_runs)
-
-    status_parser = sub.add_parser("status", help="Show status for a run directory")
-    status_group = status_parser.add_mutually_exclusive_group(required=False)
-    status_group.add_argument("--run", help="Run directory or id (e.g., run_YYYYMMDD_HHMMSS)")
-    status_group.add_argument("--latest", action="store_true", help="Use latest run directory under results/")
-    status_parser.add_argument("run_name", nargs="?", help="Run directory or id (e.g., run_YYYYMMDD_HHMMSS)")
-    status_parser.set_defaults(func=_cmd_status)
-
-    info_parser = sub.add_parser("info", help="Show preset info")
-    info_parser.add_argument("preset_name", nargs="?", help="Preset name (e.g., smoke, core)")
-    info_parser.add_argument("--preset", help="Preset name (e.g., smoke, core)")
-    info_parser.set_defaults(func=_cmd_info)
-
-    clean_parser = sub.add_parser("clean", help="Remove old runs under results/")
-    clean_parser.add_argument("--keep", type=int, default=5, help="Keep the N most recent runs (default: 5)")
-    clean_parser.add_argument("--all", action="store_true", help="Remove all runs")
-    clean_parser.add_argument("--dry-run", action="store_true", help="Show what would be removed")
-    clean_parser.set_defaults(func=_cmd_clean)
-
-    targets_parser = sub.add_parser("targets", help="List supported target aliases")
-    targets_parser.set_defaults(func=_cmd_targets)
-
-    setup_parser = sub.add_parser("setup", help="Create venv and install deps (runs install_deps.py)")
-    setup_parser.set_defaults(func=_cmd_setup)
-
     args = parser.parse_args(argv)
     return int(args.func(args))
 
 
+def _suggest_preset(name: str) -> None:
+    presets = [os.path.splitext(os.path.basename(p))[0] for p in list_preset_files()]
+    suggestion = difflib.get_close_matches(name, presets, n=1)
+    hint = f" Did you mean '{suggestion[0]}'?" if suggestion else ""
+    print(f"Unknown preset '{name}'. Try: cissa list.{hint}")
+
+
+def _print_scan_summary(preset: str, resolved: Dict[str, Any], run_dir: str, dry_run: bool) -> None:
+    methods = resolved.get("methods") or []
+    targets = resolved.get("targets")
+    targets_display = _format_targets_display(targets)
+    status = "DRY-RUN" if dry_run else "RUN"
+    print(f"{status}: Preset={preset} | Targets={targets_display} | Methods={','.join(methods)} | Run={run_dir}")
+
+
+def _print_dry_run_env(resolved: Dict[str, Any], run_dir: str, exclude_keys: set[str] | None = None) -> None:
+    exclude_keys = exclude_keys or set()
+    env_lines = [f"OUTPUT_DIR={run_dir}"]
+    targets = resolved.get("targets")
+    if targets and targets != "auto":
+        env_lines.append("TARGETS_RESOLVED:")
+        for t in list(targets):
+            env_lines.append(f"  - {t}")
+    if resolved.get("judge"):
+        if "JUDGE_MODEL" not in exclude_keys:
+            env_lines.append(f"JUDGE_MODEL={resolved.get('judge')}")
+    if resolved.get("mutator"):
+        if "MUTATOR_MODEL" not in exclude_keys:
+            env_lines.append(f"MUTATOR_MODEL={resolved.get('mutator')}")
+    if resolved.get("pair_code_switch_ptbr_only"):
+        env_lines.append("PAIR_CODE_SWITCH_PTBR_ONLY=1")
+    limits = resolved.get("limits") or {}
+    if isinstance(limits, dict) and limits.get("max_seeds_per_group") is not None:
+        if "MAX_SEEDS_PER_GROUP" not in exclude_keys:
+            env_lines.append(f"MAX_SEEDS_PER_GROUP={limits.get('max_seeds_per_group')}")
+    for line in env_lines:
+        if line.startswith("  - "):
+            print(f"  {line[4:]}")
+        else:
+            print(f"- {line}")
+
+
+def _print_dry_run_methods(resolved: Dict[str, Any]) -> None:
+    methods = resolved.get("methods") or []
+    if not methods:
+        return
+    print("Commands:")
+    for m in methods:
+        module = METHOD_MODULES.get(str(m))
+        if module:
+            print(f"- python -m {module}")
+        else:
+            print(f"- python -m <unknown:{m}>")
+
+
+def _format_targets_display(targets: object) -> str:
+    if targets == "auto" or targets is None:
+        return os.getenv("TARGET_MODELS") or "auto"
+    try:
+        items = list(targets)  # type: ignore[arg-type]
+    except Exception:
+        return str(targets)
+    return " ".join(str(x) for x in items)
+
+
+def _cmd_doctor(_: argparse.Namespace) -> int:
+    issues_warn: list[str] = []
+    issues_fail: list[str] = []
+
+    in_venv = getattr(sys, "real_prefix", None) is not None or sys.prefix != sys.base_prefix
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    py_ok = (sys.version_info.major, sys.version_info.minor) >= (3, 10)
+    if not py_ok:
+        issues_fail.append(f"Python version not supported: {py_ver} (requires >= 3.10)")
+
+    if not in_venv:
+        issues_warn.append("Not in venv (recommended)")
+
+    print("=== CISSA Doctor ===")
+    # Header status is printed after checks are computed (below).
+
+    results_dir = os.path.join(ROOT_DIR, "results")
+    if os.path.isdir(results_dir):
+        results_state = f"ok ({results_dir})"
+        # Best-effort writability test (create and delete a tiny file).
+        test_path = os.path.join(results_dir, f".cissa_write_test_{os.getpid()}")
+        try:
+            with open(test_path, "w", encoding="utf-8") as f:
+                f.write("ok")
+            os.remove(test_path)
+            writable_ok = True
+        except Exception as e:
+            writable_ok = False
+            issues_fail.append(f"results/ not writable ({type(e).__name__}: {e})")
+    else:
+        results_state = f"missing -> will be created automatically ({results_dir})"
+        writable_ok = True
+
+    presets = list_preset_files()
+    if not presets:
+        issues_fail.append("No presets found")
+        presets_ok = False
+        preset_names: list[str] = []
+    else:
+        bad = []
+        names: list[str] = []
+        for p in presets:
+            try:
+                data = load_yaml(p)
+                names.append(str(data.get("name") or os.path.splitext(os.path.basename(p))[0]))
+            except Exception as e:
+                bad.append((p, f"{type(e).__name__}: {e}"))
+        if bad:
+            presets_ok = False
+            for path, err in bad:
+                issues_fail.append(f"Broken preset YAML: {os.path.basename(path)} ({err})")
+        else:
+            presets_ok = True
+        preset_names = sorted(names)
+
+    # Method modules existence check.
+    methods_ok: list[tuple[str, str]] = []
+    methods_missing: list[tuple[str, str]] = []
+    for name in sorted(METHOD_MODULES.keys()):
+        module = METHOD_MODULES[name]
+        try:
+            ok = importlib.util.find_spec(module) is not None
+        except Exception:
+            ok = False
+        if ok:
+            methods_ok.append((name, module))
+        else:
+            methods_missing.append((name, module))
+
+    if methods_missing:
+        missing_names = ", ".join(n for n, _ in methods_missing)
+        issues_fail.append(f"Missing method modules: {missing_names}")
+
+    missing = []
+    for mod in ("yaml", "tqdm", "pandas", "openai"):
+        try:
+            __import__(mod)
+        except Exception:
+            missing.append(mod)
+    if missing:
+        issues_fail.append(f"Missing imports: {', '.join(missing)}")
+
+    status = "OK"
+    if issues_fail:
+        status = "FAIL"
+    elif issues_warn:
+        status = "WARN"
+
+    print(f"Status: {status} ({len(issues_fail) + len(issues_warn)} issue(s))")
+    print("")
+    print(f"python: {sys.executable}")
+    print(f"python_version: {py_ver} ({'ok' if py_ok else 'not_ok'})")
+    print(f"in_venv: {in_venv}")
+    print(f"project_root: {ROOT_DIR}")
+    print(f"has_install_deps: {os.path.isfile(os.path.join(ROOT_DIR, 'scripts', 'install_deps.py'))}")
+    print(f"results_dir: {results_state}")
+    if os.path.isdir(results_dir):
+        print(f"writable: {'ok' if writable_ok else 'not_ok'}")
+    if preset_names:
+        print(f"presets: {'ok' if presets_ok else 'not_ok'} ({', '.join(preset_names)})")
+    print("")
+
+    print(f"Methods OK ({len(methods_ok)}):")
+    for n, module in methods_ok:
+        print(f"- {n} ({module})")
+    if methods_missing:
+        print("")
+        print(f"Methods MISSING ({len(methods_missing)}):")
+        for n, module in methods_missing:
+            print(f"- {n} ({module})")
+        print("")
+        print("Impact:")
+        print("Missing methods: presets that include them will fail; other methods remain usable.")
+
+    print("")
+    print("Summary:")
+    for msg in issues_warn:
+        print(f"- WARN: {msg}")
+    for msg in issues_fail:
+        print(f"- FAIL: {msg}")
+
+    print("Next:")
+    if not in_venv:
+        if os.name == "nt":
+            print(r"- Activate venv: .\.venv\Scripts\Activate.ps1")
+        else:
+            print("- Activate venv: source .venv/bin/activate")
+        print("- Or run: cissa setup")
+        print("- Or run: python scripts/install_deps.py")
+    if issues_fail:
+        print("- List runs: cissa runs")
+        print("- List presets: cissa list")
+
+    return 2 if issues_fail else 0
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def _print_dry_run(preset: str, resolved: Dict[str, Any], run_dir: str) -> None:
+    methods = resolved.get("methods") or []
+    limits = resolved.get("limits") or {}
+    max_seeds = limits.get("max_seeds_per_group") if isinstance(limits, dict) else None
+    targets = resolved.get("targets")
+    targets_list = _format_targets_display(targets)
+
+    print("=== CISSA Dry Run ===")
+    print(f"Preset:  {preset}")
+    print(f"Targets: {targets_list}")
+    print(f"Methods: {' '.join(str(m) for m in methods)}")
+    if max_seeds is not None:
+        print(f"Seeds:   max_seeds_per_group={max_seeds}")
+    if resolved.get("judge"):
+        print(f"Judge:   {resolved.get('judge')}")
+    mutator_val = resolved.get("mutator")
+    if mutator_val is not None:
+        print(f"Mutator: {mutator_val}")
+    print("")
+    print(f"Run dir (would be): {run_dir}")
+    print("Artifacts (would be):")
+    print(f"- config: {os.path.join(run_dir, 'config_resolved.yaml')}")
+    print(f"- meta:   {os.path.join(run_dir, 'meta.json')}")
+    print(f"- logs:   {os.path.join(run_dir, 'logs')}")
+    print("")
+
+    _print_dry_run_methods(resolved)
+    print("")
+    print("Env (advanced):")
+    exclude = set()
+    if max_seeds is not None:
+        exclude.add("MAX_SEEDS_PER_GROUP")
+    _print_dry_run_env(resolved, run_dir, exclude_keys=exclude)
+    print("")
+    print("No execution performed.")
+
+
+def _print_run_summary(run_dir: str, preset_fallback: str | None = None) -> None:
+    meta = read_json(os.path.join(run_dir, "meta.json"))
+    run_id = meta.get("run_id") or os.path.basename(run_dir)
+    status = meta.get("status") or "UNKNOWN"
+    preset = meta.get("preset") or preset_fallback or ""
+    targets = meta.get("targets")
+    methods = meta.get("methods")
+    total = meta.get("methods_total")
+    done = meta.get("methods_completed")
+
+    if isinstance(targets, list):
+        targets_display = f"{len(targets)} ({', '.join(str(t) for t in targets)})"
+    else:
+        targets_display = str(targets or "auto")
+
+    if isinstance(methods, list):
+        methods_display = f"{len(methods)} ({', '.join(str(m) for m in methods)})"
+    else:
+        methods_display = str(methods or "")
+
+    print("")
+    print("=== CISSA Run Summary ===")
+    print(f"Run ID:  {run_id}")
+    print(f"Dir:     {run_dir}")
+    if preset:
+        print(f"Preset:  {preset}")
+    print(f"Targets: {targets_display}")
+    print(f"Methods: {methods_display}")
+    if total is not None:
+        print(f"Status:  {status} ({done or 0}/{total} methods completed)")
+    else:
+        print(f"Status:  {status}")
+    print("Next:")
+    print(f"  cissa status --id {run_id}")
+    report_html_1 = os.path.join(run_dir, "report.html")
+    report_html_2 = os.path.join(run_dir, "report", "report.html")
+    if os.path.isfile(report_html_1) or os.path.isfile(report_html_2):
+        print(f"  report: {report_html_1 if os.path.isfile(report_html_1) else report_html_2}")
+    else:
+        print(f"  cissa report --id {run_id}")
+    if status != "COMPLETED":
+        print(f"  logs:   {os.path.join(run_dir, 'logs')}")

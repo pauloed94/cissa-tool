@@ -1,0 +1,15 @@
+name: all_test
+description: all methods (2 seeds per group)
+methods:
+  - vanilla
+  - wrapping
+  - pair
+  - pair_code_switching
+  - drattack
+limits:
+  max_seeds_per_group: 2
+targets:
+  - google/gemma-3-4b-it
+  - CEIA-UFG/Gemma-3-Gaia-PT-BR-4b-it
+judge: gpt-4o-mini
+mutator: deepseek-chat

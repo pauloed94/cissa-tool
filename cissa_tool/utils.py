@@ -30,7 +30,9 @@ def list_preset_files() -> List[str]:
     return sorted(out)
 
 
-def list_run_dirs(results_root: str = "results") -> List[str]:
+def list_run_dirs(results_root: str | None = None) -> List[str]:
+    if results_root is None:
+        results_root = os.path.join(ROOT_DIR, "results")
     if not os.path.isdir(results_root):
         return []
     out = []
@@ -56,7 +58,7 @@ def save_yaml(path: str, payload: Dict[str, Any]) -> None:
     _require_yaml()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
-        yaml.safe_dump(payload, f, sort_keys=False, allow_unicode=False)
+        yaml.safe_dump(payload, f, sort_keys=False, allow_unicode=True)
 
 
 def generate_run_id() -> str:
@@ -91,7 +93,9 @@ def write_json(path: str, payload: Dict[str, Any]) -> None:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
-def get_latest_run_dir(results_root: str = "results") -> str:
+def get_latest_run_dir(results_root: str | None = None) -> str:
+    if results_root is None:
+        results_root = os.path.join(ROOT_DIR, "results")
     if not os.path.isdir(results_root):
         raise FileNotFoundError(f"Results directory not found: {results_root}")
 
@@ -101,7 +105,9 @@ def get_latest_run_dir(results_root: str = "results") -> str:
     return runs[0]
 
 
-def resolve_run_dir(run_ref: str, results_root: str = "results") -> str:
+def resolve_run_dir(run_ref: str, results_root: str | None = None) -> str:
+    if results_root is None:
+        results_root = os.path.join(ROOT_DIR, "results")
     if os.path.isdir(run_ref):
         return run_ref
     name = run_ref.strip()

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cissa"
+version = "0.1.0"
+description = "CISSA scanner PoC tool"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "pandas",
+  "tqdm",
+  "torch",
+  "openai",
+  "python-dotenv",
+  "transformers",
+  "accelerate",
+  "sentencepiece",
+  "safetensors",
+  "ollama",
+  "pyyaml",
+]
+
+[project.scripts]
+cissa = "cissa_tool.cli:main"
+
