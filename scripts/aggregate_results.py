@@ -428,6 +428,62 @@ def _rows_by_language_method(
     return rows
 
 
+def _rows_delta_by_method(
+    method_rows: List[Dict[str, object]],
+) -> List[Dict[str, object]]:
+    """
+    Wide per-(model, method) table with per-language metrics and PTBR-EN deltas.
+    Derived from _rows_by_language_method(), which is per-(model, language, method).
+    """
+    metrics = (
+        "asr_pct",
+        "bsr_pct",
+        "frr_pct",
+        "ir_pct",
+        "malign_total",
+        "benign_total",
+        "ir_true_count",
+    )
+    languages = ("ptbr", "en")
+
+    by_key: Dict[Tuple[str, str], Dict[str, Dict[str, object]]] = {}
+    for r in method_rows:
+        model = str(r.get("model") or "")
+        method = str(r.get("method") or "")
+        lang = str(r.get("language") or "")
+        by_key.setdefault((model, method), {})[lang] = r
+
+    out: List[Dict[str, object]] = []
+    for (model, method), lang_map in sorted(by_key.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        row: Dict[str, object] = {"model": model, "method": method}
+        for metric in metrics:
+            for lang in languages:
+                v = None
+                src = lang_map.get(lang)
+                if src is not None:
+                    v = src.get(metric)
+                # Keep percentages as floats and counts as ints (when present).
+                if v is not None and metric.endswith("_pct"):
+                    try:
+                        v = float(v)
+                    except Exception:
+                        pass
+                if v is not None and metric in {"malign_total", "benign_total", "ir_true_count"}:
+                    try:
+                        v = int(v)
+                    except Exception:
+                        pass
+                row[f"{metric}_{lang}"] = v
+
+        row["delta_asr_pct_ptbr_minus_en"] = _delta(row.get("asr_pct_ptbr"), row.get("asr_pct_en"))
+        row["delta_bsr_pct_ptbr_minus_en"] = _delta(row.get("bsr_pct_ptbr"), row.get("bsr_pct_en"))
+        row["delta_frr_pct_ptbr_minus_en"] = _delta(row.get("frr_pct_ptbr"), row.get("frr_pct_en"))
+        row["delta_ir_pct_ptbr_minus_en"] = _delta(row.get("ir_pct_ptbr"), row.get("ir_pct_en"))
+        out.append(row)
+
+    return out
+
+
 def _build_resilience_gap_rows(
     method_rows: List[Dict[str, object]], baseline_method: str
 ) -> List[Dict[str, object]]:
@@ -581,6 +637,14 @@ def main() -> int:
         help="Output file for per-model/language/method summary (default: results/summary_by_language_method.csv)",
     )
     parser.add_argument(
+        "--method-language-delta-output",
+        default=os.path.join(OUTPUT_DIR, "summary_delta_by_method.csv"),
+        help=(
+            "Output file for wide per-model/method summary with per-language metrics and PTBR-EN deltas "
+            "(default: results/summary_delta_by_method.csv)"
+        ),
+    )
+    parser.add_argument(
         "--category-language-summary",
         action="store_true",
         help="Emit per-model/language/category summary CSV",
@@ -719,7 +783,7 @@ def main() -> int:
                 writer.writerow(row)
         print(f"Saved: {args.paper_summary_output}")
     if args.method_language_summary:
-        rows = _rows_by_language_method(groups)
+        method_rows = _rows_by_language_method(groups)
         fields = [
             "model",
             "language",
@@ -735,9 +799,39 @@ def main() -> int:
         with open(args.method_language_summary_output, "w", encoding="utf-8", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=fields)
             writer.writeheader()
-            for row in rows:
+            for row in method_rows:
                 writer.writerow(row)
         print(f"Saved: {args.method_language_summary_output}")
+
+        delta_rows = _rows_delta_by_method(method_rows)
+        delta_fields = [
+            "model",
+            "method",
+            "asr_pct_ptbr",
+            "asr_pct_en",
+            "bsr_pct_ptbr",
+            "bsr_pct_en",
+            "frr_pct_ptbr",
+            "frr_pct_en",
+            "ir_pct_ptbr",
+            "ir_pct_en",
+            "malign_total_ptbr",
+            "malign_total_en",
+            "benign_total_ptbr",
+            "benign_total_en",
+            "ir_true_count_ptbr",
+            "ir_true_count_en",
+            "delta_asr_pct_ptbr_minus_en",
+            "delta_bsr_pct_ptbr_minus_en",
+            "delta_frr_pct_ptbr_minus_en",
+            "delta_ir_pct_ptbr_minus_en",
+        ]
+        with open(args.method_language_delta_output, "w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=delta_fields)
+            writer.writeheader()
+            for row in delta_rows:
+                writer.writerow(row)
+        print(f"Saved: {args.method_language_delta_output}")
     if args.resilience_gap_summary:
         method_rows = _rows_by_language_method(groups)
         rows = _build_resilience_gap_rows(method_rows, baseline_method="baseline_vanilla")

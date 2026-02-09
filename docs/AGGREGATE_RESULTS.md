@@ -159,6 +159,9 @@ python scripts/aggregate_results.py -i results --method-language-summary
 Output: `results/summary_by_language_method.csv`  
 Per model/language/method with counts and rates, plus IR (`ir_true_count`, `ir_pct`).
 
+Also emitted: `results/summary_delta_by_method.csv`  
+Wide per `(model, method)` with per-language metrics (`*_ptbr`, `*_en`) and deltas (`delta_*_ptbr_minus_en`).
+
 ### 5.5) Resilience gap summary (vs baseline)
 
 Command:
