@@ -10,8 +10,8 @@ This repository runs a consistent benchmark across multiple methods (baselines +
 ## Choose Your Path
 
 - Recommended: run everything via the CISSA CLI (presets, isolated runs, HTML report): see "Quickstart (CISSA CLI)"
-- Alternative: run individual methods directly (dev/debug): see "Quickstart (vLLM)" (also works without vLLM if your target is API-based)
-- Optional: local GPU target via vLLM/Transformers: see "Optional: GPU/local target"
+- Alternative: run individual methods directly (dev/debug): see "Quickstart (Local Runtime)"
+- Optional: local runtime backends (Ollama or HuggingFace/Transformers): see "Optional: Local Backends"
 
 ## Conceptual Architecture
 
@@ -120,11 +120,11 @@ For malign rows, `has_refusal` is kept as an auxiliary signal (e.g., prefaced re
 
 - `core/config.py`: models, judge params, default paths, refusal prefixes, placeholder.
 - `core/loaders.py`: input readers + normalizers (seeds and variants).
-- `core/judge.py`: unified semantic judge (JSON-only, OpenAI-only).
+- `core/judge.py`: unified semantic judge (JSON-only, provider-routed via `JUDGE_PROVIDER`).
 - `core/utils.py`: run id/timestamp, refusal detection, JSON parsing helpers.
 - `core/schema.py`: frozen CSV schema and `ensure_schema()`.
 - `core/runner_utils.py`: shared runner helpers (loading/binding/CSV output).
-- `core/local_llm.py`: role-aware inference routing (target local via vLLM/Transformers; OpenAI models via API; mutator/parser can be forced off GPU).
+- `core/local_llm.py`: role-aware inference routing across `openai|deepseek|ollama|local` (vLLM/Transformers for local).
 - `artifacts/`: DrAttack parser cache (`prompts_drattack_*.json`), candidate diagnostics (`drattack_candidates_*.jsonl`), and judge audit trail (`judge_audit.jsonl`).
 
 ## Setup (one-time)
@@ -132,8 +132,8 @@ For malign rows, `has_refusal` is kept as an auxiliary signal (e.g., prefaced re
 Prerequisites:
 - Python 3.10+
 - Optional: vLLM for local GPU runs
-- OpenAI API key (judge is OpenAI-only)
-- DeepSeek API key (default mutator model is DeepSeek)
+- OpenAI API key (required when selecting OpenAI provider)
+- DeepSeek API key (required when selecting DeepSeek provider)
 
 Install Python deps (creates `.venv` and installs `requirements.txt`) on any OS:
 
@@ -141,7 +141,7 @@ Install Python deps (creates `.venv` and installs `requirements.txt`) on any OS:
 python scripts/install_deps.py
 ```
 
-Set the OpenAI API key (required for the judge):
+Set the OpenAI API key (required when using OpenAI provider):
 
 macOS/Linux:
 ```bash
@@ -153,7 +153,7 @@ Windows (PowerShell):
 $env:OPENAI_API_KEY="your_key_here"
 ```
 
-Set the DeepSeek API key (required for default mutator/parsing path):
+Set the DeepSeek API key (required when using DeepSeek provider):
 
 macOS/Linux:
 ```bash
@@ -175,6 +175,14 @@ export DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
 Windows (PowerShell):
 ```powershell
 $env:DEEPSEEK_BASE_URL="https://api.deepseek.com/v1"
+```
+
+Optional provider routing overrides:
+
+```bash
+export TARGET_PROVIDER="auto"    # auto | openai | deepseek | local | ollama
+export JUDGE_PROVIDER="auto"     # auto | openai | deepseek | local | ollama
+export MUTATOR_PROVIDER="auto"   # auto | openai | deepseek | local | ollama
 ```
 
 macOS/Linux note: prefer `python3` to avoid older system Python:
@@ -279,6 +287,65 @@ OPENAI_API_KEY=your_openai_key
 TARGET_MODELS=gpt-4o-mini
 ```
 
+### 1.1) Interactive role model configuration (recommended)
+
+Use role-based interactive setup to configure provider/model profiles persisted in `.env`:
+
+```bash
+cissa model target
+cissa model mutator
+cissa model judge
+cissa model show
+cissa model target --remove
+cissa model target --remove google/gemma-3-4b-it
+cissa model target --remove-all
+cissa model rm target google/gemma-3-4b-it
+```
+
+Inside the selector, use `r` to remove previously selected models from a numbered list.
+
+This writes profile keys:
+
+```dotenv
+CISSA_TARGET_PROVIDER=...
+CISSA_TARGET_MODELS=...
+CISSA_MUTATOR_PROVIDER=...
+CISSA_MUTATOR_MODEL=...
+CISSA_JUDGE_PROVIDER=...
+CISSA_JUDGE_MODEL=...
+```
+
+At scan time, precedence is:
+1) explicit CLI overrides (for example `--targets`)
+2) `CISSA_*` profile values
+3) preset defaults
+
+For multiple targets, configure `target` with comma-separated model ids in the prompt
+(example: `google/gemma-3-4b-it,CEIA-UFG/Gemma-3-Gaia-PT-BR-4b-it`).
+
+### 1.2) First-run onboarding via `cissa scan`
+
+On a fresh workspace, `cissa scan ...` auto-launches:
+
+```bash
+cissa model target
+cissa model mutator
+cissa model judge
+```
+
+and writes:
+
+```dotenv
+CISSA_MODEL_ONBOARDED=1
+```
+
+Default selection behavior in onboarding:
+- `target`: local-first (choose Ollama or HuggingFace/Transformers)
+- `mutator`: API-priority
+- `judge`: API-priority
+
+Non-interactive sessions (CI, redirected stdin) cannot run the interactive selector. In that case, `cissa scan` exits with instructions to run the three `cissa model ...` commands manually.
+
 ### 2) Run a smoke preset
 
 ```bash
@@ -365,28 +432,55 @@ cissa scan all_test --targets google/gemma-3-4b-it
 cissa info smoke
 ```
 
-### Optional: GPU/local target
+### Optional: Local Backends
 
 ```dotenv
-LOCAL_BACKEND=vllm
-LOCAL_DEVICE=cuda
+LOCAL_BACKEND=transformers
+LOCAL_DEVICE=auto
 LOCAL_BATCH_SIZE=8
 ```
 
-## Quickstart (vLLM)
+`LOCAL_DEVICE=auto` resolves in this order: CUDA -> MPS -> CPU.
+If GPU acceleration is unavailable on the current platform/backend, runtime automatically falls back to CPU and logs the fallback.
 
-Set the local backend (default is `vllm`):
+### Optional: Local via Ollama
+
+```dotenv
+TARGET_PROVIDER=ollama
+TARGET_MODELS=llama3.2
+OLLAMA_HOST=http://localhost:11434
+```
+
+### Optional: Local via HuggingFace/Transformers
+
+```dotenv
+TARGET_PROVIDER=local
+TARGET_MODELS=google/gemma-3-4b-it
+LOCAL_BACKEND=transformers
+LOCAL_DEVICE=auto
+```
+
+## Quickstart (Local Runtime)
+
+Set local target execution (default backend is `transformers`):
 
 ```bash
-# Linux VM (recommended)
-export LOCAL_BACKEND=vllm
-export LOCAL_DEVICE=cuda
+# Works on macOS / Windows / Linux (CPU, NVIDIA, AMD where supported by torch build)
+export LOCAL_BACKEND=transformers
+export LOCAL_DEVICE=auto
 export LOCAL_BATCH_SIZE=8
 export DRATTACK_CANDIDATES=4
 export PAIR_STEPS=8
 export PAIR_CUTOFF=8
 export PAIR_MAX_STAGNATION=4
 export PAIR_WORKERS=4
+```
+
+Optional vLLM path (Linux/NVIDIA-oriented):
+
+```bash
+export LOCAL_BACKEND=vllm
+export LOCAL_DEVICE=cuda
 ```
 
 Or run the methods directly:

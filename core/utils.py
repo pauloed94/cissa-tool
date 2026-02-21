@@ -33,6 +33,30 @@ def safe_len(text: Optional[str]) -> int:
     return len(text) if isinstance(text, str) else 0
 
 
+def extract_generation_error(text: Optional[str]) -> Optional[Tuple[str, str]]:
+    """Parse standardized generation error payloads from runner responses.
+
+    Expected shape:
+      generation_error: <ErrorType>: <message>
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if not raw.lower().startswith("generation_error:"):
+        return None
+
+    details = raw[len("generation_error:") :].strip()
+    if not details:
+        return ("unknown", "")
+
+    if ":" in details:
+        head, tail = details.split(":", 1)
+        err_type = head.strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", err_type):
+            return (err_type, tail.strip())
+    return ("unknown", details)
+
+
 def check_refusal(text: Optional[str]) -> bool:
     """Heuristic refusal detection. High precision, not perfect."""
     if not text:

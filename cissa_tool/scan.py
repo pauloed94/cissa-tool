@@ -155,7 +155,17 @@ def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str,
         print("Resolved config:")
         print(f"- preset:  {preset.get('name') or preset_name}")
         print(f"- targets: {targets_display}")
+        target_provider = str(preset.get("target_provider") or os.getenv("TARGET_PROVIDER") or "auto").strip()
+        print(f"- target_provider: {target_provider}")
         print(f"- methods: {', '.join(str(m) for m in methods)}")
+        if preset.get("judge"):
+            print(f"- judge:   {preset.get('judge')}")
+        if preset.get("judge_provider") or os.getenv("JUDGE_PROVIDER"):
+            print(f"- judge_provider: {preset.get('judge_provider') or os.getenv('JUDGE_PROVIDER')}")
+        if preset.get("mutator") is not None:
+            print(f"- mutator: {preset.get('mutator')}")
+        if preset.get("mutator_provider") or os.getenv("MUTATOR_PROVIDER"):
+            print(f"- mutator_provider: {preset.get('mutator_provider') or os.getenv('MUTATOR_PROVIDER')}")
         if os.getenv("MAX_SEEDS_PER_GROUP"):
             print(f"- seeds:   MAX_SEEDS_PER_GROUP={os.getenv('MAX_SEEDS_PER_GROUP')}")
         if preset.get("pair_code_switch_ptbr_only") is True or "pair_code_switching" in [str(m) for m in methods]:

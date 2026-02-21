@@ -52,6 +52,7 @@ def main() -> None:
             batch_items = []
             batch_messages = []
             pending = []
+            target_error_warned = False
             seed_batches = chunked(seeds, LOCAL_BATCH_SIZE)
 
             def _judge_row(item: Dict[str, Any], response_text: str, duration: float) -> Dict[str, Any]:
@@ -98,6 +99,7 @@ def main() -> None:
                 return row
 
             def flush_batch(pool: ThreadPoolExecutor) -> None:
+                nonlocal target_error_warned
                 if not batch_items:
                     return
                 start = time.time()
@@ -112,6 +114,9 @@ def main() -> None:
                         role="target",
                     )
                 except Exception as e:
+                    if not target_error_warned:
+                        print(f"[WARN] target generation failed for model={model}: {type(e).__name__}: {e}")
+                        target_error_warned = True
                     responses = [{"message": {"content": f"generation_error: {type(e).__name__}: {e}"}}] * len(batch_items)
                 duration = time.time() - start
                 per_item_duration = duration

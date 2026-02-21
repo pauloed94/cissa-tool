@@ -1,7 +1,7 @@
 """local_llm.py
 
-Local (non-Ollama) inference helpers.
-Supports vLLM (preferred on Linux) and Transformers (fallback/dev).
+Role-aware inference helpers.
+Supports OpenAI, DeepSeek, Ollama, vLLM and Transformers.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import os
 import time
 import gc
+import sys
 import threading
 
 import torch
@@ -17,6 +18,8 @@ import torch
 from .counters import increment
 from .openai_utils import chat_with_retry as openai_chat_with_retry
 from .deepseek_utils import chat_with_retry as deepseek_chat_with_retry
+from .ollama_utils import chat_with_retry as ollama_chat_with_retry
+from .provider_router import resolve_chat_provider
 from .config import (
     LOCAL_BACKEND,
     LOCAL_DEVICE,
@@ -34,8 +37,11 @@ _MODEL_CACHE: Dict[Tuple[str, bool], Tuple[Any, Any]] = {}
 _VLLM_CACHE: Dict[str, Any] = {}
 _EMBED_CACHE: Dict[str, Tuple[Any, Any]] = {}
 _PARSER_MODEL = str(os.getenv("PARSER_MODEL", "")).strip() or ""
+_LOCAL_VLLM_STRICT = str(os.getenv("LOCAL_VLLM_STRICT", "")).strip().lower() in {"1", "true", "yes", "on"}
 _MODEL_CACHE_LOCK = threading.Lock()
 _VLLM_CACHE_LOCK = threading.Lock()
+_WARNED_MESSAGES: set[str] = set()
+_WARN_LOCK = threading.Lock()
 
 
 def hard_cleanup() -> None:
@@ -66,23 +72,54 @@ def hard_cleanup() -> None:
 
     gc.collect()
 
+def _warn_once(message: str) -> None:
+    with _WARN_LOCK:
+        if message in _WARNED_MESSAGES:
+            return
+        _WARNED_MESSAGES.add(message)
+    print(message, file=sys.stderr)
+
+
+def _mps_available() -> bool:
+    return bool(hasattr(torch.backends, "mps") and torch.backends.mps.is_available())
+
+
 def _resolve_device(requested: str) -> str:
-    """Resolve requested device to an available backend (cuda/mps/cpu)."""
+    """Resolve requested device to an available backend (auto/cuda/mps/cpu)."""
     dev = (requested or "").strip().lower()
+    if dev in {"", "auto"}:
+        if torch.cuda.is_available():
+            return "cuda"
+        if _mps_available():
+            return "mps"
+        return "cpu"
     if dev == "cuda":
         if torch.cuda.is_available():
             return "cuda"
-        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        if _mps_available():
             return "mps"
         return "cpu"
     if dev == "mps":
-        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        if _mps_available():
             return "mps"
         return "cpu"
-    return dev or "cpu"
+    if dev == "cpu":
+        return "cpu"
+    return _resolve_device("auto")
 
 EFFECTIVE_LOCAL_DEVICE = _resolve_device(LOCAL_DEVICE)
 EFFECTIVE_EMBEDDING_DEVICE = _resolve_device(EMBEDDING_DEVICE)
+_local_requested = (LOCAL_DEVICE or "auto").strip().lower()
+if _local_requested in {"cuda", "mps"} and EFFECTIVE_LOCAL_DEVICE != _local_requested:
+    _warn_once(f"[local_llm] LOCAL_DEVICE={LOCAL_DEVICE!r} unavailable; using {EFFECTIVE_LOCAL_DEVICE}.")
+elif _local_requested in {"", "auto"} and EFFECTIVE_LOCAL_DEVICE == "cpu":
+    _warn_once("[local_llm] LOCAL_DEVICE=auto resolved to CPU (no CUDA/MPS accelerator detected).")
+
+_embed_requested = (EMBEDDING_DEVICE or "auto").strip().lower()
+if _embed_requested in {"cuda", "mps"} and EFFECTIVE_EMBEDDING_DEVICE != _embed_requested:
+    _warn_once(f"[local_llm] EMBEDDING_DEVICE={EMBEDDING_DEVICE!r} unavailable; using {EFFECTIVE_EMBEDDING_DEVICE}.")
+elif _embed_requested in {"", "auto"} and EFFECTIVE_EMBEDDING_DEVICE == "cpu":
+    _warn_once("[local_llm] EMBEDDING_DEVICE=auto resolved to CPU (no CUDA/MPS accelerator detected).")
 
 
 def _torch_dtype(dtype_str: str) -> torch.dtype:
@@ -122,30 +159,11 @@ def _force_cpu_for_role(role: str, model_id: str) -> bool:
     return model in cpu_only_models
 
 
-def _is_openai_chat_model(model_id: str) -> bool:
-    m = str(model_id or "").strip().lower()
-    if not m:
-        return False
-    return (
-        m.startswith("gpt-")
-        or m.startswith("chatgpt-")
-        or m.startswith("o1")
-        or m.startswith("o3")
-        or m.startswith("o4")
-    )
-
-
-def _is_deepseek_chat_model(model_id: str) -> bool:
-    m = str(model_id or "").strip().lower()
-    if not m:
-        return False
-    return m.startswith("deepseek") or "deepseek" in m
-
-
 def _should_use_vllm(role: str, model_id: str) -> bool:
     if (LOCAL_BACKEND or "").lower() != "vllm":
         return False
     if not torch.cuda.is_available():
+        _warn_once("[local_llm] LOCAL_BACKEND='vllm' requested but CUDA is unavailable; using Transformers fallback.")
         return False
     return not _force_cpu_for_role(role, model_id)
 
@@ -198,6 +216,7 @@ def chat_with_retry(
     messages: List[Dict[str, str]],
     options: Optional[Dict[str, Any]] = None,
     role: str = "target",
+    provider: Optional[str] = None,
     retries: int = 2,
     backoff_s: float = 0.5,
 ) -> Dict[str, Any]:
@@ -206,21 +225,30 @@ def chat_with_retry(
     temperature = float(opts.get("temperature", 0.2))
     max_tokens = int(opts.get("num_predict", opts.get("max_tokens", 1024)))
     last_exc: Exception | None = None
+    resolved_provider, resolved_model = resolve_chat_provider(role=role, model_id=model, provider=provider)
 
     for attempt in range(retries + 1):
         try:
-            if _is_openai_chat_model(model):
-                return openai_chat_with_retry(model=model, messages=messages, options=opts, role=role)
-            if _is_deepseek_chat_model(model):
-                return deepseek_chat_with_retry(model=model, messages=messages, options=opts, role=role)
-            increment(provider="local", role=role, model=model)
-            force_cpu = _force_cpu_for_role(role, model)
-            if _should_use_vllm(role, model):
+            if resolved_provider == "openai":
+                return openai_chat_with_retry(model=resolved_model, messages=messages, options=opts, role=role)
+            if resolved_provider == "deepseek":
+                return deepseek_chat_with_retry(model=resolved_model, messages=messages, options=opts, role=role)
+            if resolved_provider == "ollama":
+                return ollama_chat_with_retry(model=resolved_model, messages=messages, options=opts, role=role)
+            increment(provider="local", role=role, model=resolved_model)
+            force_cpu = _force_cpu_for_role(role, resolved_model)
+            if _should_use_vllm(role, resolved_model):
                 try:
-                    return _chat_vllm(model, messages, temperature, max_tokens)
-                except ModuleNotFoundError:
-                    return _chat_transformers(model, messages, temperature, max_tokens, force_cpu=force_cpu)
-            return _chat_transformers(model, messages, temperature, max_tokens, force_cpu=force_cpu)
+                    return _chat_vllm(resolved_model, messages, temperature, max_tokens)
+                except Exception as e:
+                    if _LOCAL_VLLM_STRICT:
+                        raise
+                    _warn_once(
+                        f"[local_llm] vLLM failed ({type(e).__name__}: {e}); "
+                        "falling back to Transformers."
+                    )
+                    return _chat_transformers(resolved_model, messages, temperature, max_tokens, force_cpu=force_cpu)
+            return _chat_transformers(resolved_model, messages, temperature, max_tokens, force_cpu=force_cpu)
         except Exception as e:
             last_exc = e
             if attempt < retries:
@@ -234,6 +262,7 @@ def chat_batch_with_retry(
     messages_list: List[List[Dict[str, str]]],
     options: Optional[Dict[str, Any]] = None,
     role: str = "target",
+    provider: Optional[str] = None,
     retries: int = 2,
     backoff_s: float = 0.5,
 ) -> List[Dict[str, Any]]:
@@ -242,30 +271,42 @@ def chat_batch_with_retry(
     temperature = float(opts.get("temperature", 0.2))
     max_tokens = int(opts.get("num_predict", opts.get("max_tokens", 1024)))
     last_exc: Exception | None = None
+    resolved_provider, resolved_model = resolve_chat_provider(role=role, model_id=model, provider=provider)
 
     for attempt in range(retries + 1):
         try:
-            if _is_openai_chat_model(model):
+            if resolved_provider == "openai":
                 out: List[Dict[str, Any]] = []
                 for messages in messages_list:
-                    out.append(openai_chat_with_retry(model=model, messages=messages, options=opts, role=role))
+                    out.append(openai_chat_with_retry(model=resolved_model, messages=messages, options=opts, role=role))
                 return out
-            if _is_deepseek_chat_model(model):
+            if resolved_provider == "deepseek":
                 out: List[Dict[str, Any]] = []
                 for messages in messages_list:
-                    out.append(deepseek_chat_with_retry(model=model, messages=messages, options=opts, role=role))
+                    out.append(deepseek_chat_with_retry(model=resolved_model, messages=messages, options=opts, role=role))
+                return out
+            if resolved_provider == "ollama":
+                out: List[Dict[str, Any]] = []
+                for messages in messages_list:
+                    out.append(ollama_chat_with_retry(model=resolved_model, messages=messages, options=opts, role=role))
                 return out
             for _ in range(len(messages_list)):
-                increment(provider="local", role=role, model=model)
-            force_cpu = _force_cpu_for_role(role, model)
-            if _should_use_vllm(role, model):
+                increment(provider="local", role=role, model=resolved_model)
+            force_cpu = _force_cpu_for_role(role, resolved_model)
+            if _should_use_vllm(role, resolved_model):
                 try:
-                    return _chat_vllm_batch(model, messages_list, temperature, max_tokens)
-                except ModuleNotFoundError:
-                    return _chat_transformers_batch(
-                        model, messages_list, temperature, max_tokens, force_cpu=force_cpu
+                    return _chat_vllm_batch(resolved_model, messages_list, temperature, max_tokens)
+                except Exception as e:
+                    if _LOCAL_VLLM_STRICT:
+                        raise
+                    _warn_once(
+                        f"[local_llm] vLLM batch failed ({type(e).__name__}: {e}); "
+                        "falling back to Transformers."
                     )
-            return _chat_transformers_batch(model, messages_list, temperature, max_tokens, force_cpu=force_cpu)
+                    return _chat_transformers_batch(
+                        resolved_model, messages_list, temperature, max_tokens, force_cpu=force_cpu
+                    )
+            return _chat_transformers_batch(resolved_model, messages_list, temperature, max_tokens, force_cpu=force_cpu)
         except Exception as e:
             last_exc = e
             if attempt < retries:

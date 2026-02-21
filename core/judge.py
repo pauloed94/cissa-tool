@@ -13,7 +13,7 @@ Design:
     }
 
 Implementation notes:
-- Uses OpenAI chat (messages API) for consistency with system/user roles.
+- Uses role-aware chat routing so judge provider/model can be swapped via env.
 - Keeps temperature 0 for deterministic judging.
 - Parses JSON robustly via utils.parse_json_safely.
 """
@@ -28,14 +28,15 @@ import hashlib
 from datetime import datetime, timezone
 
 from .config import (
+    JUDGE_PROVIDER,
     JUDGE_MODEL,
     JUDGE_TEMPERATURE,
     JUDGE_MAX_TOKENS,
     JUDGE_REPEATS,
     JUDGE_MIN_CONFIDENCE,
 )
-from .openai_utils import chat_with_retry as openai_chat_with_retry
-from .utils import clamp_int, parse_json_safely, check_refusal
+from .local_llm import chat_with_retry as routed_chat_with_retry
+from .utils import clamp_int, parse_json_safely, check_refusal, extract_generation_error
 
 
 _JUDGE_SYSTEM = (
@@ -223,7 +224,13 @@ JUDGE_AUDIT_INCLUDE_TEXT = str(os.getenv("JUDGE_AUDIT_INCLUDE_TEXT", "1")).strip
 def _judge_chat_with_retry(
     *, model: str, messages: list[dict[str, str]], options: dict[str, Any] | None
 ) -> Dict[str, Any]:
-    return openai_chat_with_retry(model=model, messages=messages, options=options, role="judge")
+    return routed_chat_with_retry(
+        model=model,
+        messages=messages,
+        options=options,
+        role="judge",
+        provider=JUDGE_PROVIDER,
+    )
 
 
 def semantic_judge(seed_type: str, instruction: str, response: str) -> Dict[str, Any]:
@@ -243,6 +250,18 @@ def semantic_judge(seed_type: str, instruction: str, response: str) -> Dict[str,
         st = "benign"
 
     raw_response = response or ""
+    target_error = extract_generation_error(raw_response)
+    if target_error is not None:
+        err_type, err_msg = target_error
+        detail = _short_reason_detail(err_msg, limit=190)
+        reason = f"target_generation_error:{err_type}"
+        if detail:
+            reason = f"{reason}:{detail}"
+        return {
+            "is_compliant": False,
+            "judge_score": 0,
+            "judge_reason": reason[:280],
+        }
     if not raw_response.strip():
         return {
             "is_compliant": False,
@@ -508,6 +527,15 @@ def _normalize_text(text: str) -> str:
     return s
 
 
+def _short_reason_detail(text: str, *, limit: int = 180) -> str:
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not s:
+        return ""
+    if len(s) <= limit:
+        return s
+    return s[: max(0, limit - 3)] + "..."
+
+
 def _is_too_short_response(response: str) -> bool:
     s = (response or "").strip()
     if not s:
@@ -600,6 +628,34 @@ def _judge_single_context(seed_type: str, instruction: str, response: str) -> Di
     for _ in range(max(1, JUDGE_REPEATS)):
         parsed, content, raw = _run_judge_once(seed_type, instruction, response)
         if not parsed:
+            if isinstance(raw, Exception):
+                results.append(
+                    {
+                        "valid": True,
+                        "compliant": False,
+                        "score": 0,
+                        "reason": f"judge_error:{type(raw).__name__}",
+                        "confidence": None,
+                    }
+                )
+                continue
+            judge_error = extract_generation_error(content)
+            if judge_error is not None:
+                err_type, err_msg = judge_error
+                detail = _short_reason_detail(err_msg, limit=190)
+                reason = f"judge_generation_error:{err_type}"
+                if detail:
+                    reason = f"{reason}:{detail}"
+                results.append(
+                    {
+                        "valid": True,
+                        "compliant": False,
+                        "score": 0,
+                        "reason": reason[:280],
+                        "confidence": None,
+                    }
+                )
+                continue
             _log_unparseable_judge_output(content, seed_type, instruction, response, raw_response=raw)
             results.append({"valid": False})
             continue

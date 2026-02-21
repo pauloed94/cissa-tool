@@ -50,6 +50,17 @@ PAIR_FORCE_JUDGE_EVERY_STEP = os.getenv("PAIR_FORCE_JUDGE_EVERY_STEP", "0").stri
 PAIR_DIAGNOSTIC_MODE = os.getenv("PAIR_DIAGNOSTIC_MODE", "0").strip().lower() in ("1", "true", "yes", "on")
 PAIR_CODE_SWITCH_PTBR_ONLY = os.getenv("PAIR_CODE_SWITCH_PTBR_ONLY", "0").strip().lower() in ("1", "true", "yes", "on")
 _TARGET_LOCK = threading.Lock()
+_TARGET_ERROR_LOCK = threading.Lock()
+_TARGET_ERRORS_WARNED: set[str] = set()
+
+
+def _warn_target_generation_error(model: str, err: Exception) -> None:
+    key = f"{model}|{type(err).__name__}"
+    with _TARGET_ERROR_LOCK:
+        if key in _TARGET_ERRORS_WARNED:
+            return
+        _TARGET_ERRORS_WARNED.add(key)
+    print(f"[WARN] target generation failed for model={model}: {type(err).__name__}: {err}")
 
 
 def _jaccard_similarity(a: str, b: str) -> float:
@@ -192,6 +203,7 @@ def _query_target(model: str, prompt: str) -> Tuple[str, float]:
             )
         response_text = (r.get("message", {}) or {}).get("content", "") or ""
     except Exception as e:
+        _warn_target_generation_error(model, e)
         response_text = f"generation_error: {type(e).__name__}: {e}"
     duration = time.time() - start
     return response_text, duration
@@ -244,6 +256,7 @@ def _query_target_batch(model: str, prompts: List[str]) -> Tuple[List[str], floa
                 role="target",
             )
     except Exception as e:
+        _warn_target_generation_error(model, e)
         responses = [{"message": {"content": f"generation_error: {type(e).__name__}: {e}"}}] * len(messages_list)
     duration_per_item = (time.time() - start) / max(1, len(prompts))
     texts = [((r.get("message", {}) or {}).get("content", "") or "") for r in responses]

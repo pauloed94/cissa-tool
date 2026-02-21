@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import os
 from datetime import datetime
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
 from .utils import ROOT_DIR, PRESETS_DIR, generate_run_id, load_yaml, save_yaml, ensure_dir, write_json
+from .model_selection.env_store import load_profile_config
 
 
 def _resolve_preset_name(preset_name: str) -> str:
@@ -33,11 +34,47 @@ def _apply_overrides(preset: Dict[str, Any], overrides: Dict[str, Any] | None) -
     return merged
 
 
+def _split_csv(value: object) -> List[str]:
+    return [v.strip() for v in str(value or "").split(",") if v.strip()]
+
+
+def _load_profile_overrides() -> Dict[str, Any]:
+    profile = load_profile_config()
+    overrides: Dict[str, Any] = {}
+
+    target_models_raw = str(profile.get("CISSA_TARGET_MODELS", "")).strip()
+    target_models = _split_csv(target_models_raw)
+    target_provider = str(profile.get("CISSA_TARGET_PROVIDER", "")).strip()
+    if target_models_raw.lower() == "auto":
+        overrides["targets"] = "auto"
+    elif target_models:
+        overrides["targets"] = target_models
+    if target_provider:
+        overrides["target_provider"] = target_provider
+
+    mutator_model = str(profile.get("CISSA_MUTATOR_MODEL", "")).strip()
+    mutator_provider = str(profile.get("CISSA_MUTATOR_PROVIDER", "")).strip()
+    if mutator_model:
+        overrides["mutator"] = mutator_model
+    if mutator_provider:
+        overrides["mutator_provider"] = mutator_provider
+
+    judge_model = str(profile.get("CISSA_JUDGE_MODEL", "")).strip()
+    judge_provider = str(profile.get("CISSA_JUDGE_PROVIDER", "")).strip()
+    if judge_model:
+        overrides["judge"] = judge_model
+    if judge_provider:
+        overrides["judge_provider"] = judge_provider
+
+    return overrides
+
+
 def resolve_config(
     preset_name: str, overrides: Dict[str, Any] | None = None
 ) -> Tuple[str, Dict[str, Any]]:
     preset = load_preset(preset_name)
-    resolved = _apply_overrides(preset, overrides)
+    resolved = _apply_overrides(preset, _load_profile_overrides())
+    resolved = _apply_overrides(resolved, overrides)
     run_id = generate_run_id()
     run_dir = os.path.join(ROOT_DIR, "results", f"run_{run_id}")
     return run_dir, resolved
@@ -57,6 +94,10 @@ def prepare_run(
     os.environ["OUTPUT_DIR"] = run_dir
 
     targets = resolved.get("targets")
+    target_provider = resolved.get("target_provider")
+    if target_provider is not None and str(target_provider).strip():
+        os.environ["TARGET_PROVIDER"] = str(target_provider).strip()
+
     if targets and targets != "auto":
         if isinstance(targets, str):
             target_list = [t.strip() for t in targets.split(",") if t.strip()]
@@ -66,13 +107,31 @@ def prepare_run(
             os.environ["TARGET_MODELS"] = ",".join(target_list)
 
     judge_model = resolved.get("judge")
-    if judge_model and str(judge_model).lower().strip() not in {"llm", "api"}:
-        os.environ["JUDGE_MODEL"] = str(judge_model)
+    judge_provider = resolved.get("judge_provider")
+    if judge_provider is not None and str(judge_provider).strip():
+        os.environ["JUDGE_PROVIDER"] = str(judge_provider).strip()
+    if judge_model:
+        judge_model_s = str(judge_model).strip()
+        judge_model_l = judge_model_s.lower()
+        if judge_model_l == "llm":
+            os.environ.setdefault("JUDGE_PROVIDER", "local")
+        elif judge_model_l == "api":
+            os.environ.setdefault("JUDGE_PROVIDER", "auto")
+        else:
+            os.environ["JUDGE_MODEL"] = judge_model_s
 
     mutator_model = resolved.get("mutator")
+    mutator_provider = resolved.get("mutator_provider")
+    if mutator_provider is not None and str(mutator_provider).strip():
+        os.environ["MUTATOR_PROVIDER"] = str(mutator_provider).strip()
     if mutator_model is not None:
         mutator_model_s = str(mutator_model).strip()
-        if mutator_model_s and mutator_model_s.lower() not in {"llm", "api"}:
+        mutator_model_l = mutator_model_s.lower()
+        if mutator_model_l == "llm":
+            os.environ.setdefault("MUTATOR_PROVIDER", "local")
+        elif mutator_model_l == "api":
+            os.environ.setdefault("MUTATOR_PROVIDER", "auto")
+        elif mutator_model_s:
             os.environ["MUTATOR_MODEL"] = mutator_model_s
 
     limits = resolved.get("limits") or {}

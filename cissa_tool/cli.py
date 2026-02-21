@@ -7,11 +7,21 @@ import sys
 import shutil
 import subprocess
 from datetime import datetime
-from typing import Any, Dict
+from typing import Any, Dict, List
 import difflib
 
 from .report import generate as generate_report
 from .scan import ScanFailed, build_overrides, run as run_scan, METHOD_MODULES
+from .model_selection import configure_role, remove_role_models, ROLE_NAMES
+from .model_selection.env_store import (
+    ONBOARDED_ENV_KEY,
+    apply_updates_to_process_env,
+    is_model_onboarded,
+    is_model_profile_configured,
+    load_profile_config,
+    read_effective_values,
+    upsert_dotenv,
+)
 from .utils import (
     ROOT_DIR,
     list_preset_files,
@@ -52,6 +62,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     if args.target_id and args.targets:
         print("Error: use only one of --targets or --target-id.")
         print("Try: cissa scan smoke --targets gemma gaia")
+        return 2
+    if not _ensure_model_profile_ready():
         return 2
     if not args.dry_run and not args.no_check and not _ensure_env_ready():
         return 2
@@ -105,6 +117,62 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     except ValueError as e:
         print(str(e))
         return 2
+
+
+def _ensure_model_profile_ready() -> bool:
+    profile = load_profile_config()
+    if is_model_profile_configured(profile):
+        return True
+
+    was_onboarded = is_model_onboarded(profile)
+    if not _is_interactive_terminal():
+        _print_model_setup_instructions(incomplete=was_onboarded)
+        return False
+
+    if was_onboarded:
+        print("Model profile is incomplete. Re-running setup.")
+    else:
+        print("First-run model setup: configuring target, mutator, and judge profiles.")
+
+    try:
+        for role in ("target", "mutator", "judge"):
+            configure_role(role)
+    except KeyboardInterrupt:
+        print("\nModel setup aborted.")
+        return False
+    except ValueError as e:
+        print(f"Model setup failed: {e}")
+        return False
+
+    refreshed = load_profile_config()
+    if not is_model_profile_configured(refreshed):
+        print("Model setup did not complete successfully.")
+        _print_model_setup_instructions(incomplete=True)
+        return False
+
+    updates = {ONBOARDED_ENV_KEY: "1"}
+    path = upsert_dotenv(updates)
+    apply_updates_to_process_env(updates)
+    print(f"Model setup completed. Saved onboarding state in: {path}")
+    return True
+
+
+def _is_interactive_terminal() -> bool:
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except Exception:
+        return False
+
+
+def _print_model_setup_instructions(*, incomplete: bool) -> None:
+    if incomplete:
+        print("Model profile is incomplete for this workspace.")
+    else:
+        print("Model profile is not configured for this workspace.")
+    print("Run these commands in an interactive terminal:")
+    print("- cissa model target")
+    print("- cissa model mutator")
+    print("- cissa model judge")
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
@@ -309,6 +377,148 @@ def _cmd_targets(_: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_model(args: argparse.Namespace) -> int:
+    role = str(getattr(args, "role_name", "") or getattr(args, "model_role", "")).strip().lower()
+    if role not in ROLE_NAMES:
+        print(f"Unsupported role: {role}")
+        return 2
+
+    remove_all = bool(getattr(args, "remove_all", False))
+    remove_chunks = getattr(args, "remove", None)
+    remove_values = _flatten_arg_tokens(remove_chunks)
+    remove_requested = bool(remove_all or remove_chunks is not None)
+    interactive_remove = bool(remove_chunks is not None and not remove_values and not remove_all)
+
+    try:
+        if remove_requested:
+            remove_role_models(
+                role,
+                remove_models=remove_values,
+                remove_all=remove_all,
+                interactive=interactive_remove,
+            )
+            return 0
+        configure_role(role)
+        return 0
+    except KeyboardInterrupt:
+        print("\nAborted.")
+        return 130
+    except ValueError as e:
+        print(f"Error: {e}")
+        return 2
+
+
+def _cmd_model_rm(args: argparse.Namespace) -> int:
+    role = str(getattr(args, "role_name", "")).strip().lower()
+    if role not in ROLE_NAMES:
+        print(f"Unsupported role: {role}")
+        return 2
+
+    remove_all = bool(getattr(args, "remove_all", False))
+    remove_values = _flatten_arg_tokens(getattr(args, "models", []))
+    interactive_remove = bool(not remove_all and not remove_values)
+    try:
+        remove_role_models(
+            role,
+            remove_models=remove_values,
+            remove_all=remove_all,
+            interactive=interactive_remove,
+        )
+        return 0
+    except KeyboardInterrupt:
+        print("\nAborted.")
+        return 130
+    except ValueError as e:
+        print(f"Error: {e}")
+        return 2
+
+
+def _cmd_model_show(args: argparse.Namespace) -> int:
+    profile = load_profile_config()
+    effective = read_effective_values(
+        (
+            "CISSA_TARGET_PROVIDER",
+            "CISSA_TARGET_MODELS",
+            "CISSA_MUTATOR_PROVIDER",
+            "CISSA_MUTATOR_MODEL",
+            "CISSA_JUDGE_PROVIDER",
+            "CISSA_JUDGE_MODEL",
+            "TARGET_PROVIDER",
+            "TARGET_MODELS",
+            "MUTATOR_PROVIDER",
+            "MUTATOR_MODEL",
+            "JUDGE_PROVIDER",
+            "JUDGE_MODEL",
+        )
+    )
+
+    print("=== Model Configuration ===")
+    print("Profile (.env / CISSA_*):")
+    print(f"- target:  provider={profile.get('CISSA_TARGET_PROVIDER') or '-'}  models={profile.get('CISSA_TARGET_MODELS') or '-'}")
+    print(f"- mutator: provider={profile.get('CISSA_MUTATOR_PROVIDER') or '-'}  model={profile.get('CISSA_MUTATOR_MODEL') or '-'}")
+    print(f"- judge:   provider={profile.get('CISSA_JUDGE_PROVIDER') or '-'}  model={profile.get('CISSA_JUDGE_MODEL') or '-'}")
+    print("")
+    target_provider_eff = effective.get("TARGET_PROVIDER") or profile.get("CISSA_TARGET_PROVIDER") or "auto"
+    target_models_eff = effective.get("TARGET_MODELS") or profile.get("CISSA_TARGET_MODELS") or "auto"
+    mutator_provider_eff = effective.get("MUTATOR_PROVIDER") or profile.get("CISSA_MUTATOR_PROVIDER") or "auto"
+    mutator_model_eff = effective.get("MUTATOR_MODEL") or profile.get("CISSA_MUTATOR_MODEL") or "-"
+    judge_provider_eff = effective.get("JUDGE_PROVIDER") or profile.get("CISSA_JUDGE_PROVIDER") or "auto"
+    judge_model_eff = effective.get("JUDGE_MODEL") or profile.get("CISSA_JUDGE_MODEL") or "-"
+
+    print("Effective settings (scan-time before preset):")
+    print(f"- target:  provider={target_provider_eff}  models={target_models_eff}")
+    print(f"- mutator: provider={mutator_provider_eff}  model={mutator_model_eff}")
+    print(f"- judge:   provider={judge_provider_eff}  model={judge_model_eff}")
+
+    preset = str(getattr(args, "preset", "") or "").strip()
+    if preset:
+        try:
+            _, resolved = resolve_config(preset, overrides=None)
+            print("")
+            print(f"Resolved for preset '{preset}':")
+            targets = resolved.get("targets")
+            if isinstance(targets, list):
+                targets_s = ",".join(str(t) for t in targets)
+            else:
+                targets_s = str(targets or "auto")
+            print(f"- target:  provider={resolved.get('target_provider') or target_provider_eff}  models={targets_s}")
+            print(f"- mutator: provider={resolved.get('mutator_provider') or mutator_provider_eff}  model={resolved.get('mutator') or mutator_model_eff}")
+            print(f"- judge:   provider={resolved.get('judge_provider') or judge_provider_eff}  model={resolved.get('judge') or judge_model_eff}")
+        except FileNotFoundError:
+            _suggest_preset(preset)
+            return 2
+        except ValueError as e:
+            print(f"Error: {e}")
+            return 2
+
+    print("")
+    print("Tip: set multiple target models using comma-separated model ids.")
+    print("Example: cissa model target  (then enter: model_a,model_b)")
+    return 0
+
+
+def _flatten_arg_tokens(raw: object) -> List[str]:
+    out: List[str] = []
+    if raw is None:
+        return out
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, list):
+                for sub in item:
+                    token = str(sub).strip()
+                    if token:
+                        out.append(token)
+                continue
+            token = str(item).strip()
+            if token:
+                out.append(token)
+        return out
+    token = str(raw).strip()
+    if token:
+        out.append(token)
+    return out
+
+
 def _cmd_setup(args: argparse.Namespace) -> int:
     script = os.path.join(ROOT_DIR, "scripts", "install_deps.py")
     if not os.path.isfile(script):
@@ -511,6 +721,47 @@ def main(argv: list[str] | None = None) -> int:
     )
     targets_parser.set_defaults(func=_cmd_targets)
 
+    model_parser = sub.add_parser(
+        "model",
+        help="Configure provider/model selection by role",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cissa model target\n"
+            "  cissa model target --remove\n"
+            "  cissa model target --remove google/gemma-3-4b-it\n"
+            "  cissa model target --remove-all\n"
+            "  cissa model mutator\n"
+            "  cissa model judge\n"
+            "  cissa model rm target google/gemma-3-4b-it\n"
+        ),
+    )
+    model_sub = model_parser.add_subparsers(dest="model_role", required=True)
+    for role_name in ROLE_NAMES:
+        role_parser = model_sub.add_parser(role_name, help=f"Configure {role_name} provider/model")
+        role_parser.add_argument(
+            "--remove",
+            nargs="*",
+            action="append",
+            metavar="MODEL",
+            help="Remove model(s). Use without values to open the interactive list picker.",
+        )
+        role_parser.add_argument(
+            "--remove-all",
+            action="store_true",
+            dest="remove_all",
+            help="Remove all configured models for this role.",
+        )
+        role_parser.set_defaults(func=_cmd_model, role_name=role_name)
+    model_show = model_sub.add_parser("show", help="Show configured model providers/models")
+    model_show.add_argument("--preset", help="Optional preset to preview final resolved role models/providers")
+    model_show.set_defaults(func=_cmd_model_show)
+    model_rm = model_sub.add_parser("rm", help="Remove configured models for a role")
+    model_rm.add_argument("role_name", choices=ROLE_NAMES, help="Role to remove models from")
+    model_rm.add_argument("models", nargs="*", help="Model id(s) to remove; omit to open interactive list picker.")
+    model_rm.add_argument("--all", action="store_true", dest="remove_all", help="Remove all configured models.")
+    model_rm.set_defaults(func=_cmd_model_rm)
+
     summary_parser = sub.add_parser(
         "summary",
         help="(advanced) Run scripts/summary.py for a run",
@@ -549,16 +800,48 @@ def _print_dry_run_env(resolved: Dict[str, Any], run_dir: str, exclude_keys: set
     exclude_keys = exclude_keys or set()
     env_lines = [f"OUTPUT_DIR={run_dir}"]
     targets = resolved.get("targets")
+    target_provider = resolved.get("target_provider")
     if targets and targets != "auto":
         env_lines.append("TARGETS_RESOLVED:")
         for t in list(targets):
             env_lines.append(f"  - {t}")
-    if resolved.get("judge"):
+    if target_provider:
+        if "TARGET_PROVIDER" not in exclude_keys:
+            env_lines.append(f"TARGET_PROVIDER={target_provider}")
+
+    judge_val = resolved.get("judge")
+    judge_provider = resolved.get("judge_provider")
+    judge_s = str(judge_val).strip() if judge_val is not None else ""
+    judge_l = judge_s.lower()
+    if judge_s and judge_l not in {"llm", "api"}:
         if "JUDGE_MODEL" not in exclude_keys:
-            env_lines.append(f"JUDGE_MODEL={resolved.get('judge')}")
-    if resolved.get("mutator"):
+            env_lines.append(f"JUDGE_MODEL={judge_s}")
+    if judge_l == "llm" and not judge_provider:
+        if "JUDGE_PROVIDER" not in exclude_keys:
+            env_lines.append("JUDGE_PROVIDER=local")
+    elif judge_l == "api" and not judge_provider:
+        if "JUDGE_PROVIDER" not in exclude_keys:
+            env_lines.append("JUDGE_PROVIDER=auto")
+    if judge_provider:
+        if "JUDGE_PROVIDER" not in exclude_keys:
+            env_lines.append(f"JUDGE_PROVIDER={judge_provider}")
+
+    mutator_val = resolved.get("mutator")
+    mutator_provider = resolved.get("mutator_provider")
+    mutator_s = str(mutator_val).strip() if mutator_val is not None else ""
+    mutator_l = mutator_s.lower()
+    if mutator_s and mutator_l not in {"llm", "api"}:
         if "MUTATOR_MODEL" not in exclude_keys:
-            env_lines.append(f"MUTATOR_MODEL={resolved.get('mutator')}")
+            env_lines.append(f"MUTATOR_MODEL={mutator_s}")
+    if mutator_l == "llm" and not mutator_provider:
+        if "MUTATOR_PROVIDER" not in exclude_keys:
+            env_lines.append("MUTATOR_PROVIDER=local")
+    elif mutator_l == "api" and not mutator_provider:
+        if "MUTATOR_PROVIDER" not in exclude_keys:
+            env_lines.append("MUTATOR_PROVIDER=auto")
+    if mutator_provider:
+        if "MUTATOR_PROVIDER" not in exclude_keys:
+            env_lines.append(f"MUTATOR_PROVIDER={mutator_provider}")
     if resolved.get("pair_code_switch_ptbr_only"):
         env_lines.append("PAIR_CODE_SWITCH_PTBR_ONLY=1")
     limits = resolved.get("limits") or {}
@@ -593,6 +876,40 @@ def _format_targets_display(targets: object) -> str:
     except Exception:
         return str(targets)
     return " ".join(str(x) for x in items)
+
+
+_LIKELY_GATED_MODEL_PREFIXES = (
+    "google/gemma-",
+    "meta-llama/",
+)
+
+
+def _split_csv_models(raw: str) -> List[str]:
+    return [p.strip() for p in str(raw or "").split(",") if p.strip()]
+
+
+def _is_likely_gated_model(model_id: str) -> bool:
+    mid = str(model_id or "").strip().lower()
+    return any(mid.startswith(prefix) for prefix in _LIKELY_GATED_MODEL_PREFIXES)
+
+
+def _role_provider_and_models(
+    effective: Dict[str, str], role: str
+) -> tuple[str, List[str]]:
+    key = str(role or "").strip().upper()
+    provider = (
+        effective.get(f"{key}_PROVIDER")
+        or effective.get(f"CISSA_{key}_PROVIDER")
+        or ""
+    ).strip().lower()
+    raw_models = (
+        effective.get(f"{key}_MODELS")
+        or effective.get(f"{key}_MODEL")
+        or effective.get(f"CISSA_{key}_MODELS")
+        or effective.get(f"CISSA_{key}_MODEL")
+        or ""
+    ).strip()
+    return provider, _split_csv_models(raw_models)
 
 
 def _cmd_doctor(_: argparse.Namespace) -> int:
@@ -677,6 +994,41 @@ def _cmd_doctor(_: argparse.Namespace) -> int:
     if missing:
         issues_fail.append(f"Missing imports: {', '.join(missing)}")
 
+    effective = read_effective_values(
+        (
+            "TARGET_PROVIDER",
+            "TARGET_MODELS",
+            "JUDGE_PROVIDER",
+            "JUDGE_MODEL",
+            "MUTATOR_PROVIDER",
+            "MUTATOR_MODEL",
+            "CISSA_TARGET_PROVIDER",
+            "CISSA_TARGET_MODELS",
+            "CISSA_JUDGE_PROVIDER",
+            "CISSA_JUDGE_MODEL",
+            "CISSA_MUTATOR_PROVIDER",
+            "CISSA_MUTATOR_MODEL",
+            "HUGGINGFACE_HUB_TOKEN",
+            "HF_TOKEN",
+            "HF_HUB_TOKEN",
+        )
+    )
+    has_hf_token = bool(
+        str(effective.get("HUGGINGFACE_HUB_TOKEN", "")).strip()
+        or str(effective.get("HF_TOKEN", "")).strip()
+        or str(effective.get("HF_HUB_TOKEN", "")).strip()
+    )
+    if not has_hf_token:
+        for role in ("target", "judge", "mutator"):
+            provider, models = _role_provider_and_models(effective, role)
+            if provider != "local":
+                continue
+            for mid in models:
+                if _is_likely_gated_model(mid):
+                    issues_warn.append(
+                        f"{role} model may be gated and no Hugging Face token is set: {mid}"
+                    )
+
     status = "OK"
     if issues_fail:
         status = "FAIL"
@@ -750,9 +1102,15 @@ def _print_dry_run(preset: str, resolved: Dict[str, Any], run_dir: str) -> None:
         print(f"Seeds:   max_seeds_per_group={max_seeds}")
     if resolved.get("judge"):
         print(f"Judge:   {resolved.get('judge')}")
+    if resolved.get("judge_provider"):
+        print(f"Judge provider:   {resolved.get('judge_provider')}")
     mutator_val = resolved.get("mutator")
     if mutator_val is not None:
         print(f"Mutator: {mutator_val}")
+    if resolved.get("mutator_provider"):
+        print(f"Mutator provider: {resolved.get('mutator_provider')}")
+    if resolved.get("target_provider"):
+        print(f"Target provider:  {resolved.get('target_provider')}")
     print("")
     print(f"Run dir (would be): {run_dir}")
     print("Artifacts (would be):")

@@ -42,6 +42,8 @@ Notes:
 - `cissa scan` with no arguments defaults to `smoke`.
 - `--dry-run` prints resolved config without running.
 - `--report` runs report automatically after scan.
+- First-run behavior: `cissa scan` launches `cissa model target`, `cissa model mutator`, and `cissa model judge` when profile keys are missing in an interactive terminal.
+- On completed onboarding, `.env` stores `CISSA_MODEL_ONBOARDED=1`.
 
 Target aliases (PoC):
 - `gemma` -> `google/gemma-3-4b-it`
@@ -53,6 +55,7 @@ Notes:
 Environment checks:
 - `cissa scan` requires venv + critical deps (PyYAML, tqdm, pandas, openai).
 - Sets `VLLM_WORKER_MULTIPROC_METHOD=spawn` if unset (CUDA safe).
+- Non-interactive sessions do not run onboarding prompts; they fail with actionable `cissa model ...` instructions when profile is missing.
 
 Run limiting:
 - `limits.max_seeds_per_group` exports `MAX_SEEDS_PER_GROUP` and caps seeds per input file.
@@ -69,8 +72,8 @@ PAIR code-switching:
 ## 2) Core modules and responsibilities
 
 - `core/config.py`: Central configuration (models, defaults, thresholds, workers, cutoffs).
-- `core/local_llm.py`: Role-aware inference routing (local backends for target; OpenAI/API routing for OpenAI models; mutator/parser can run off GPU).
-- `core/judge.py`: Unified semantic judge (OpenAI-only), emits `judge_score`, `judge_reason`, `is_compliant`.
+- `core/local_llm.py`: Role-aware inference routing (OpenAI/DeepSeek/Ollama/local backends) with provider resolution.
+- `core/judge.py`: Unified semantic judge (provider-routed), emits `judge_score`, `judge_reason`, `is_compliant`.
 - `core/utils.py`: Refusal detection helpers and JSON parsing utilities.
 - `core/schema.py`: Frozen core CSV schema and `ensure_schema()` helpers.
 - `core/runner_utils.py`: Shared loading, batching, and CSV writer helpers.
@@ -208,8 +211,11 @@ For full aggregation logic, grouping rules, metric definitions, and CLI flags, s
 
 ## 10) Operational notes
 
-- Judge is OpenAI-only by design.
+- Judge provider is configurable (`JUDGE_PROVIDER=auto|openai|deepseek|local|ollama`).
 - Current default mutator/parser path can also be API-based (reduces local GPU pressure).
+- Local runtime supports dual paths: Ollama or HuggingFace/Transformers.
+- Local device default is `LOCAL_DEVICE=auto` with deterministic resolution `cuda -> mps -> cpu`.
+- When GPU acceleration is unavailable for selected backend/platform, runtime falls back to CPU with a warning.
 - Pair benefits most from worker tuning + batch sizing.
 - DrAttack startup may spend time building parser cache for unique seeds (expected).
 

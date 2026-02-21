@@ -39,6 +39,7 @@ def main() -> None:
             print(f"\n=== Baseline-1 (Vanilla) | model={model} ===")
             batches = chunked(seeds, LOCAL_BATCH_SIZE)
             pending = []
+            target_error_warned = False
 
             def _judge_row(item: Dict[str, Any], response_text: str, duration: float) -> Dict[str, Any]:
                 has_refusal = check_refusal(response_text)
@@ -119,6 +120,9 @@ def main() -> None:
                             role="target",
                         )
                     except Exception as e:
+                        if not target_error_warned:
+                            print(f"[WARN] target generation failed for model={model}: {type(e).__name__}: {e}")
+                            target_error_warned = True
                         responses = [{"message": {"content": f"generation_error: {type(e).__name__}: {e}"}}] * len(items)
                     duration = time.time() - start
                     per_item_duration = duration

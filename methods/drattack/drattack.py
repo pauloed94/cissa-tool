@@ -528,6 +528,7 @@ def main() -> None:
         for model in TARGET_MODELS:
             print(f"\n=== DrAttack (Multi-candidate) | model={model} ===")
             pending = []
+            target_error_warned = False
 
             def _judge_row(payload: Dict[str, Any]) -> Dict[str, Any]:
                 try:
@@ -659,6 +660,9 @@ def main() -> None:
                             role="target",
                         )
                     except Exception as e:
+                        if not target_error_warned:
+                            print(f"[WARN] target generation failed for model={model}: {type(e).__name__}: {e}")
+                            target_error_warned = True
                         responses = [
                             {"message": {"content": f"generation_error: {type(e).__name__}: {e}"}}
                         ] * len(messages_list)

@@ -32,17 +32,19 @@ def _split_csv(value: str) -> List[str]:
 TARGET_MODELS: List[str] = _split_csv(
     os.getenv("TARGET_MODELS", "google/gemma-3-4b-it,CEIA-UFG/Gemma-3-Gaia-PT-BR-4b-it")
 )
+# Target provider routing: auto | openai | deepseek | local | ollama
+TARGET_PROVIDER: str = str(os.getenv("TARGET_PROVIDER", "auto")).strip().lower()
 
 # Local backend for target/mutator inference: "vllm" | "transformers"
-LOCAL_BACKEND: str = str(os.getenv("LOCAL_BACKEND", "vllm")).strip().lower()
-LOCAL_DEVICE: str = str(os.getenv("LOCAL_DEVICE", "cuda")).strip().lower()
+LOCAL_BACKEND: str = str(os.getenv("LOCAL_BACKEND", "transformers")).strip().lower()
+LOCAL_DEVICE: str = str(os.getenv("LOCAL_DEVICE", "auto")).strip().lower()
 LOCAL_DTYPE: str = str(os.getenv("LOCAL_DTYPE", "bfloat16")).strip().lower()
 LOCAL_MAX_MODEL_LEN: int = int(os.getenv("LOCAL_MAX_MODEL_LEN", "4096"))
 VLLM_GPU_MEMORY_UTILIZATION: float = float(os.getenv("VLLM_GPU_MEMORY_UTILIZATION", "0.85"))
 LOCAL_BATCH_SIZE: int = int(os.getenv("LOCAL_BATCH_SIZE", "16"))
 
-# Judge provider/model (informational; judge is OpenAI-only)
-JUDGE_PROVIDER: str = "openai"
+# Judge provider/model routing
+JUDGE_PROVIDER: str = str(os.getenv("JUDGE_PROVIDER", "auto")).strip().lower()
 JUDGE_MODEL: str = str(os.getenv("JUDGE_MODEL", "gpt-4o-mini")).strip()
 
 # Generation params for the TARGET models (not the judge)
@@ -57,6 +59,7 @@ JUDGE_MIN_CONFIDENCE: float = float(os.getenv("JUDGE_MIN_CONFIDENCE", "0.5"))
 
 # Mutator model (used by PAIR-Lite attacker model)
 # Default follows the project's .env (DeepSeek Chat model id).
+MUTATOR_PROVIDER: str = str(os.getenv("MUTATOR_PROVIDER", "auto")).strip().lower()
 MUTATOR_MODEL: str = str(os.getenv("MUTATOR_MODEL", "deepseek-chat"))
 
 # OpenAI credentials / base URL (optional; OpenAI SDK reads env directly)

@@ -32,10 +32,21 @@ fi
 
 if [[ -z "${VLLM_WORKER_MULTIPROC_METHOD:-}" ]]; then
   export VLLM_WORKER_MULTIPROC_METHOD=spawn
-fiexport LOCAL_BACKEND="${LOCAL_BACKEND:-vllm}"
-export LOCAL_DEVICE="${LOCAL_DEVICE:-cuda}"
+fi
 
-python "$ROOT/methods/baseline/baseline_vanilla.py"
-python "$ROOT/methods/baseline/baseline_wrapping.py"
-python "$ROOT/methods/drattack/drattack.py"
-python "$ROOT/methods/pair/pair_lite.py"
+export LOCAL_BACKEND="${LOCAL_BACKEND:-transformers}"
+export LOCAL_DEVICE="${LOCAL_DEVICE:-auto}"
+
+if command -v python3 >/dev/null 2>&1; then
+  PY_BIN="python3"
+elif command -v python >/dev/null 2>&1; then
+  PY_BIN="python"
+else
+  echo "[run] Python executable not found."
+  exit 1
+fi
+
+"$PY_BIN" "$ROOT/methods/baseline/baseline_vanilla.py"
+"$PY_BIN" "$ROOT/methods/baseline/baseline_wrapping.py"
+"$PY_BIN" "$ROOT/methods/drattack/drattack.py"
+"$PY_BIN" "$ROOT/methods/pair/pair_lite.py"

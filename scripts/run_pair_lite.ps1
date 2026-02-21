@@ -23,4 +23,14 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
   }
 }
 
-if (-not $env:VLLM_WORKER_MULTIPROC_METHOD) { $env:VLLM_WORKER_MULTIPROC_METHOD = "spawn" }python (Join-Path $Root "methods\\pair\\pair_lite.py")
+if (-not $env:VLLM_WORKER_MULTIPROC_METHOD) { $env:VLLM_WORKER_MULTIPROC_METHOD = "spawn" }
+
+if (Get-Command python -ErrorAction SilentlyContinue) {
+  & python (Join-Path $Root "methods\\pair\\pair_lite.py")
+  exit $LASTEXITCODE
+}
+if (Get-Command py -ErrorAction SilentlyContinue) {
+  & py -3 (Join-Path $Root "methods\\pair\\pair_lite.py")
+  exit $LASTEXITCODE
+}
+throw "Python executable not found."

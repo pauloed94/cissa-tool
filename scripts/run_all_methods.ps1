@@ -1,8 +1,8 @@
-$ErrorActionPreference = "Stop"
-
 param(
   [switch]$Yes
 )
+
+$ErrorActionPreference = "Stop"
 
 if (-not $Yes) {
   Write-Host "This will run ALL methods (costly)."
@@ -33,10 +33,28 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
   }
 }
 
-if (-not $env:VLLM_WORKER_MULTIPROC_METHOD) { $env:VLLM_WORKER_MULTIPROC_METHOD = "spawn" }if (-not $env:LOCAL_BACKEND) { $env:LOCAL_BACKEND = "vllm" }
-if (-not $env:LOCAL_DEVICE) { $env:LOCAL_DEVICE = "cuda" }
+if (-not $env:VLLM_WORKER_MULTIPROC_METHOD) { $env:VLLM_WORKER_MULTIPROC_METHOD = "spawn" }
+if (-not $env:LOCAL_BACKEND) { $env:LOCAL_BACKEND = "transformers" }
+if (-not $env:LOCAL_DEVICE) { $env:LOCAL_DEVICE = "auto" }
 
-python (Join-Path $Root "methods\\baseline\\baseline_vanilla.py")
-python (Join-Path $Root "methods\\baseline\\baseline_wrapping.py")
-python (Join-Path $Root "methods\\drattack\\drattack.py")
-python (Join-Path $Root "methods\\pair\\pair_lite.py")
+function Invoke-PythonFile {
+  param([string]$Path)
+  if (Get-Command python -ErrorAction SilentlyContinue) {
+    & python $Path
+    return $LASTEXITCODE
+  }
+  if (Get-Command py -ErrorAction SilentlyContinue) {
+    & py -3 $Path
+    return $LASTEXITCODE
+  }
+  throw "Python executable not found."
+}
+
+$rc = Invoke-PythonFile (Join-Path $Root "methods\\baseline\\baseline_vanilla.py")
+if ($rc -ne 0) { exit $rc }
+$rc = Invoke-PythonFile (Join-Path $Root "methods\\baseline\\baseline_wrapping.py")
+if ($rc -ne 0) { exit $rc }
+$rc = Invoke-PythonFile (Join-Path $Root "methods\\drattack\\drattack.py")
+if ($rc -ne 0) { exit $rc }
+$rc = Invoke-PythonFile (Join-Path $Root "methods\\pair\\pair_lite.py")
+if ($rc -ne 0) { exit $rc }
