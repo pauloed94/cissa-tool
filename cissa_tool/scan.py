@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Tuple
 import difflib
 
 from .runtime import prepare_run
-from .utils import read_json, write_json
+from .utils import ROOT_DIR, read_json, write_json
 
 METHOD_MODULES = {
     "baseline_vanilla": "methods.baseline.baseline_vanilla",
@@ -54,9 +54,10 @@ def _run_subprocess(
     env: Dict[str, str],
     log_path: str | None,
     show_output: bool,
+    cwd: str | None = None,
 ) -> int:
     if log_path is None:
-        return subprocess.run(cmd, env=env).returncode
+        return subprocess.run(cmd, env=env, cwd=cwd).returncode
 
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     with open(log_path, "w", encoding="utf-8", errors="replace") as logf:
@@ -64,6 +65,7 @@ def _run_subprocess(
             p = subprocess.Popen(
                 cmd,
                 env=env,
+                cwd=cwd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -77,6 +79,7 @@ def _run_subprocess(
         return subprocess.run(
             cmd,
             env=env,
+            cwd=cwd,
             stdout=logf,
             stderr=subprocess.STDOUT,
             text=True,
@@ -124,6 +127,21 @@ def _check_module_exists(module_name: str) -> None:
         raise ModuleNotFoundError(f"Module not found: {module_name}")
 
 
+def _ensure_project_root_on_sys_path() -> None:
+    if ROOT_DIR not in sys.path:
+        sys.path.insert(0, ROOT_DIR)
+
+
+def _env_with_project_pythonpath(base_env: Dict[str, str]) -> Dict[str, str]:
+    env = dict(base_env)
+    current = str(env.get("PYTHONPATH", "")).strip()
+    parts = [ROOT_DIR]
+    if current:
+        parts.append(current)
+    env["PYTHONPATH"] = os.pathsep.join(parts)
+    return env
+
+
 def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str, Dict[str, Any]]:
     run_dir, preset = prepare_run(preset_name, overrides=overrides)
 
@@ -132,6 +150,7 @@ def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str,
         raise ValueError("Preset has no methods to run.")
 
     base_env = os.environ.copy()
+    _ensure_project_root_on_sys_path()
     meta_path = os.path.join(run_dir, "meta.json")
     logs_dir = os.path.join(run_dir, "logs")
     enable_logs = os.getenv("CISSA_NO_LOGS") != "1"
@@ -175,7 +194,7 @@ def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str,
             meta["methods_total"] = int(meta.get("methods_total") or len(methods))
             write_json(meta_path, meta)
 
-            env = dict(base_env)
+            env = _env_with_project_pythonpath(base_env)
             # Per-method env tweaks (enables running pair normal + code-switching in one run).
             if str(method) == "pair_code_switching":
                 env["PAIR_CODE_SWITCH_PTBR_ONLY"] = "1"
@@ -196,7 +215,13 @@ def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str,
                 print(f"log: {log_path}")
 
             started = time.time()
-            rc = _run_subprocess(cmd=cmd, env=env, log_path=log_path, show_output=show_logs)
+            rc = _run_subprocess(
+                cmd=cmd,
+                env=env,
+                log_path=log_path,
+                show_output=show_logs,
+                cwd=ROOT_DIR,
+            )
             elapsed = time.time() - started
 
             meta = read_json(meta_path)

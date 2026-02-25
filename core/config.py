@@ -23,6 +23,8 @@ if load_dotenv is not None:
 HUGGINGFACE_HUB_TOKEN: str = str(os.getenv("HUGGINGFACE_HUB_TOKEN", "")).strip()
 if HUGGINGFACE_HUB_TOKEN:
     os.environ["HUGGINGFACE_HUB_TOKEN"] = HUGGINGFACE_HUB_TOKEN
+    os.environ.setdefault("HF_TOKEN", HUGGINGFACE_HUB_TOKEN)
+    os.environ.setdefault("HF_HUB_TOKEN", HUGGINGFACE_HUB_TOKEN)
 
 def _split_csv(value: str) -> List[str]:
     return [v.strip() for v in str(value or "").split(",") if v.strip()]

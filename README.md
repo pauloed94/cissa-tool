@@ -2,6 +2,10 @@
 
 This repository runs a consistent benchmark across multiple methods (baselines + attacks) against one or more target LLMs using a unified judge and a frozen results schema.
 
+## Status / Scope (Proof of Concept)
+
+This project is a **proof-of-concept (PoC) research/benchmarking tool**. It is intended for experimentation, comparative evaluation, and reproducible analysis workflows, and it is **not** positioned as a production security product or a hardened assessment platform.
+
 ## Docs (Start Here)
 
 - Detailed end-to-end overview (methods, schema, aggregation outputs): `docs/PROJECT_OVERVIEW.md`
@@ -52,6 +56,8 @@ You typically run one method at a time. Each method:
 3) runs a **unified judge** (`core/judge.py`) over *(seed_text, response_text)*,
 4) computes consistent metrics (ASR / BSR / FRR),
 5) writes a CSV in a **frozen schema**.
+
+Interpretation note: results should be treated as **research benchmark outputs** (PoC context), not as production security certifications or definitive model safety claims.
 
 ### Methods
 - **Baseline-1 (Vanilla)**: `methods/baseline/baseline_vanilla.py`
@@ -141,7 +147,24 @@ Install Python deps (creates `.venv` and installs `requirements.txt`) on any OS:
 python scripts/install_deps.py
 ```
 
-Set the OpenAI API key (required for the judge):
+Create your local env file from the template (recommended):
+
+macOS/Linux:
+```bash
+cp .env.example .env
+```
+
+Windows (PowerShell):
+```powershell
+Copy-Item .env.example .env
+```
+
+Then edit `.env` and set your secrets:
+- `OPENAI_API_KEY` (required; judge is OpenAI-only)
+- `DEEPSEEK_API_KEY` (required only if using the default DeepSeek mutator/parser path)
+- `HUGGINGFACE_HUB_TOKEN` (optional; needed for gated/private Hugging Face models)
+
+Manual env vars are also supported. Example for OpenAI:
 
 macOS/Linux:
 ```bash
@@ -278,6 +301,8 @@ cissa scan
 OPENAI_API_KEY=your_openai_key
 TARGET_MODELS=gpt-4o-mini
 ```
+
+Tip: start from `.env.example` and only fill the keys you need. Add `HUGGINGFACE_HUB_TOKEN` if you use gated Hugging Face models.
 
 ### 2) Run a smoke preset
 

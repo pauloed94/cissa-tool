@@ -28,6 +28,7 @@ from .config import (
     EMBEDDING_DEVICE,
     EMBEDDING_DTYPE,
     MUTATOR_MODEL,
+    HUGGINGFACE_HUB_TOKEN,
 )
 
 _MODEL_CACHE: Dict[Tuple[str, bool], Tuple[Any, Any]] = {}
@@ -92,6 +93,29 @@ def _torch_dtype(dtype_str: str) -> torch.dtype:
     if s in ("fp16", "float16", "half"):
         return torch.float16
     return torch.float32
+
+
+def _hf_token() -> str:
+    token = str(HUGGINGFACE_HUB_TOKEN or os.getenv("HUGGINGFACE_HUB_TOKEN", "")).strip()
+    if token:
+        # Keep aliases populated for libraries that consult alternate env names.
+        os.environ.setdefault("HUGGINGFACE_HUB_TOKEN", token)
+        os.environ.setdefault("HF_TOKEN", token)
+        os.environ.setdefault("HF_HUB_TOKEN", token)
+    return token
+
+
+def _hf_from_pretrained(loader: Any, model_id: str, **kwargs: Any) -> Any:
+    token = _hf_token()
+    if not token:
+        return loader.from_pretrained(model_id, **kwargs)
+    try:
+        return loader.from_pretrained(model_id, token=token, **kwargs)
+    except TypeError as exc:
+        msg = str(exc)
+        if "unexpected keyword argument" not in msg or "token" not in msg:
+            raise
+        return loader.from_pretrained(model_id, use_auth_token=token, **kwargs)
 
 
 def _simple_chat_prompt(messages: List[Dict[str, str]]) -> str:
@@ -160,8 +184,9 @@ def _get_transformers_model(model_id: str, *, force_cpu: bool) -> Tuple[Any, Any
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     dtype = _torch_dtype(LOCAL_DTYPE)
-    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
-    model = AutoModelForCausalLM.from_pretrained(
+    tokenizer = _hf_from_pretrained(AutoTokenizer, model_id, trust_remote_code=True)
+    model = _hf_from_pretrained(
+        AutoModelForCausalLM,
         model_id,
         torch_dtype=dtype,
         device_map="auto" if (EFFECTIVE_LOCAL_DEVICE != "cpu" and not force_cpu) else None,
@@ -350,8 +375,9 @@ def _get_embedding_model() -> Tuple[Any, Any]:
     from transformers import AutoModel, AutoTokenizer
 
     dtype = _torch_dtype(EMBEDDING_DTYPE)
-    tokenizer = AutoTokenizer.from_pretrained(EMBEDDING_MODEL, trust_remote_code=True)
-    model = AutoModel.from_pretrained(
+    tokenizer = _hf_from_pretrained(AutoTokenizer, EMBEDDING_MODEL, trust_remote_code=True)
+    model = _hf_from_pretrained(
+        AutoModel,
         EMBEDDING_MODEL,
         torch_dtype=dtype,
         device_map="auto" if EFFECTIVE_EMBEDDING_DEVICE != "cpu" else None,

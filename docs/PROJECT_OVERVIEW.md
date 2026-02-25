@@ -2,6 +2,8 @@
 
 This document provides a detailed, end-to-end description of the project, including metrics, judging, schemas, method behavior, and aggregation outputs.
 
+Status/scope note: this project is a **proof-of-concept (PoC) benchmark/research tool** for experimentation and analysis. It is not a production-ready security product.
+
 Quickstart and how-to-run commands live in: `README.md`
 
 ---
