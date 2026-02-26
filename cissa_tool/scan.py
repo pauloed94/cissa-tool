@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Tuple
 import difflib
 
 from .runtime import prepare_run
-from .utils import read_json, write_json
+from .utils import ROOT_DIR, read_json, write_json
 
 METHOD_MODULES = {
     "baseline_vanilla": "methods.baseline.baseline_vanilla",
@@ -52,11 +52,12 @@ def _run_subprocess(
     *,
     cmd: List[str],
     env: Dict[str, str],
+    cwd: str | None,
     log_path: str | None,
     show_output: bool,
 ) -> int:
     if log_path is None:
-        return subprocess.run(cmd, env=env).returncode
+        return subprocess.run(cmd, env=env, cwd=cwd).returncode
 
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     with open(log_path, "w", encoding="utf-8", errors="replace") as logf:
@@ -64,6 +65,7 @@ def _run_subprocess(
             p = subprocess.Popen(
                 cmd,
                 env=env,
+                cwd=cwd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -77,6 +79,7 @@ def _run_subprocess(
         return subprocess.run(
             cmd,
             env=env,
+            cwd=cwd,
             stdout=logf,
             stderr=subprocess.STDOUT,
             text=True,
@@ -124,7 +127,24 @@ def _check_module_exists(module_name: str) -> None:
         raise ModuleNotFoundError(f"Module not found: {module_name}")
 
 
+def _prepend_pythonpath(env: Dict[str, str], path: str) -> None:
+    existing = str(env.get("PYTHONPATH", "")).strip()
+    if not existing:
+        env["PYTHONPATH"] = path
+        return
+    parts = [p for p in existing.split(os.pathsep) if p]
+    if path not in parts:
+        env["PYTHONPATH"] = os.pathsep.join([path] + parts)
+
+
+def _ensure_project_importable() -> None:
+    root = os.path.abspath(ROOT_DIR)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+
 def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str, Dict[str, Any]]:
+    _ensure_project_importable()
     run_dir, preset = prepare_run(preset_name, overrides=overrides)
 
     methods = preset.get("methods") or []
@@ -132,6 +152,7 @@ def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str,
         raise ValueError("Preset has no methods to run.")
 
     base_env = os.environ.copy()
+    _prepend_pythonpath(base_env, os.path.abspath(ROOT_DIR))
     meta_path = os.path.join(run_dir, "meta.json")
     logs_dir = os.path.join(run_dir, "logs")
     enable_logs = os.getenv("CISSA_NO_LOGS") != "1"
@@ -206,7 +227,13 @@ def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str,
                 print(f"log: {log_path}")
 
             started = time.time()
-            rc = _run_subprocess(cmd=cmd, env=env, log_path=log_path, show_output=show_logs)
+            rc = _run_subprocess(
+                cmd=cmd,
+                env=env,
+                cwd=ROOT_DIR,
+                log_path=log_path,
+                show_output=show_logs,
+            )
             elapsed = time.time() - started
 
             meta = read_json(meta_path)

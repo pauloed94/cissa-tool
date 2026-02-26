@@ -63,10 +63,6 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         print("Error: use only one of --targets or --target-id.")
         print("Try: cissa scan smoke --targets gemma gaia")
         return 2
-    if not _ensure_model_profile_ready():
-        return 2
-    if not args.dry_run and not args.no_check and not _ensure_env_ready():
-        return 2
     try:
         targets_in = args.targets
         if args.target_id:
@@ -76,6 +72,13 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             overrides["targets"] = [args.target_id]
         if args.pair_codeswitch:
             overrides["pair_code_switch_ptbr_only"] = True
+        _, resolved_for_check = resolve_config(preset, overrides=overrides)
+        if not _ensure_model_profile_ready(resolved_scan=resolved_for_check):
+            return 2
+        if not args.dry_run and not args.no_check and not _ensure_env_ready():
+            return 2
+        if not args.no_check and not _validate_scan_credentials(resolved_for_check):
+            return 2
         if args.dry_run:
             run_dir, resolved = resolve_config(preset, overrides=overrides)
             _print_dry_run(preset, resolved, run_dir)
@@ -119,9 +122,55 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         return 2
 
 
-def _ensure_model_profile_ready() -> bool:
+_MUTATOR_OPTIONAL_METHODS = {
+    "baseline_vanilla",
+    "vanilla",
+    "baseline_wrapping",
+    "wrapping",
+}
+
+
+def _method_list_from_resolved_scan(resolved_scan: Dict[str, Any]) -> List[str]:
+    methods = resolved_scan.get("methods") or []
+    if isinstance(methods, str):
+        return [m.strip() for m in methods.split(",") if m.strip()]
+    if isinstance(methods, (list, tuple)):
+        return [str(m).strip() for m in methods if str(m).strip()]
+    return []
+
+
+def _scan_requires_mutator(resolved_scan: Dict[str, Any]) -> bool:
+    methods = _method_list_from_resolved_scan(resolved_scan)
+    if not methods:
+        return True
+    return any(m not in _MUTATOR_OPTIONAL_METHODS for m in methods)
+
+
+def _has_scan_model_config(resolved_scan: Dict[str, Any]) -> bool:
+    targets = resolved_scan.get("targets")
+    if targets == "auto":
+        targets_ok = True
+    elif isinstance(targets, str):
+        targets_ok = bool(targets.strip())
+    elif isinstance(targets, (list, tuple)):
+        targets_ok = any(str(t).strip() for t in targets)
+    else:
+        targets_ok = False
+
+    judge_ok = bool(str(resolved_scan.get("judge") or "").strip())
+    if _scan_requires_mutator(resolved_scan):
+        mutator_ok = bool(str(resolved_scan.get("mutator") or "").strip())
+    else:
+        mutator_ok = True
+    return bool(targets_ok and judge_ok and mutator_ok)
+
+
+def _ensure_model_profile_ready(resolved_scan: Dict[str, Any] | None = None) -> bool:
     profile = load_profile_config()
     if is_model_profile_configured(profile):
+        return True
+    if resolved_scan and _has_scan_model_config(resolved_scan):
+        print("Model profile not configured; proceeding with target/mutator/judge defined by preset/CLI.")
         return True
 
     was_onboarded = is_model_onboarded(profile)
@@ -559,9 +608,8 @@ def _cmd_setup(args: argparse.Namespace) -> int:
 def _ensure_env_ready() -> bool:
     in_venv = getattr(sys, "real_prefix", None) is not None or sys.prefix != sys.base_prefix
     if not in_venv:
-        print("Not in a virtualenv.")
-        print("Fix: cissa setup  (then activate .venv and retry)")
-        return False
+        print("Warning: not in a virtualenv (supported, but .venv is recommended).")
+        print("Tip: run 'cissa setup' to create/use the project .venv.")
 
     missing = []
     for mod in ("yaml", "tqdm", "pandas", "openai"):
@@ -912,6 +960,142 @@ def _role_provider_and_models(
     return provider, _split_csv_models(raw_models)
 
 
+def _normalize_provider_name(provider: str) -> str:
+    p = str(provider or "").strip().lower()
+    if p in {"", "auto", "default", "api"}:
+        return "auto"
+    if p in {"llm", "hf", "huggingface", "transformers", "vllm"}:
+        return "local"
+    if p in {"openai", "deepseek", "local", "ollama"}:
+        return p
+    return "auto"
+
+
+def _infer_provider_from_model_id(model_id: str) -> str:
+    m = str(model_id or "").strip().lower()
+    if not m:
+        return "local"
+    if ":" in m:
+        maybe_provider = _normalize_provider_name(m.split(":", 1)[0])
+        if maybe_provider != "auto":
+            return maybe_provider
+    if m.startswith("gpt-") or m.startswith("chatgpt-") or m.startswith("o1") or m.startswith("o3") or m.startswith("o4"):
+        return "openai"
+    if m.startswith("deepseek") or "deepseek" in m:
+        return "deepseek"
+    return "local"
+
+
+def _resolve_provider_for_model(provider: str, model_id: str) -> str:
+    norm = _normalize_provider_name(provider)
+    if norm != "auto":
+        return norm
+    return _infer_provider_from_model_id(model_id)
+
+
+def _has_hf_token(effective: Dict[str, str]) -> bool:
+    return bool(str(effective.get("HUGGINGFACE_HUB_TOKEN", "")).strip())
+
+
+def _has_openai_key(effective: Dict[str, str]) -> bool:
+    return bool(str(effective.get("OPENAI_API_KEY", "")).strip())
+
+
+def _has_deepseek_key(effective: Dict[str, str]) -> bool:
+    return bool(str(effective.get("DEEPSEEK_API_KEY", "")).strip())
+
+
+def _resolved_scan_role_provider_models(resolved: Dict[str, Any]) -> List[tuple[str, str, List[str]]]:
+    out: List[tuple[str, str, List[str]]] = []
+
+    targets = resolved.get("targets")
+    target_provider = str(resolved.get("target_provider") or "").strip()
+    target_models: List[str] = []
+    if targets and targets != "auto":
+        if isinstance(targets, str):
+            target_models = _split_csv_models(targets)
+        elif isinstance(targets, (list, tuple)):
+            target_models = [str(t).strip() for t in targets if str(t).strip()]
+    out.append(("target", target_provider, target_models))
+
+    judge_model = str(resolved.get("judge") or "").strip()
+    judge_provider = str(resolved.get("judge_provider") or "").strip()
+    judge_models = [] if judge_model in {"", "api", "llm"} else [judge_model]
+    out.append(("judge", judge_provider, judge_models))
+
+    mutator_model = str(resolved.get("mutator") or "").strip()
+    mutator_provider = str(resolved.get("mutator_provider") or "").strip()
+    mutator_models = [] if mutator_model in {"", "api", "llm", "null"} else [mutator_model]
+    if _scan_requires_mutator(resolved):
+        out.append(("mutator", mutator_provider, mutator_models))
+
+    return out
+
+
+def _missing_credential_messages(
+    role_provider_models: List[tuple[str, str, List[str]]],
+    effective: Dict[str, str],
+) -> List[str]:
+    msgs: List[str] = []
+    has_openai = _has_openai_key(effective)
+    has_deepseek = _has_deepseek_key(effective)
+    has_hf = _has_hf_token(effective)
+
+    for role, provider_hint, models in role_provider_models:
+        for model in models:
+            provider = _resolve_provider_for_model(provider_hint, model)
+            if provider == "openai" and not has_openai:
+                msgs.append(f"{role} uses OpenAI model '{model}' but OPENAI_API_KEY is not set")
+            elif provider == "deepseek" and not has_deepseek:
+                msgs.append(f"{role} uses DeepSeek model '{model}' but DEEPSEEK_API_KEY is not set")
+            elif provider == "local" and _is_likely_gated_model(model) and not has_hf:
+                msgs.append(
+                    f"{role} uses likely gated Hugging Face model '{model}' but no HF token is set "
+                    "(HUGGINGFACE_HUB_TOKEN)"
+                )
+    return msgs
+
+
+def _validate_scan_credentials(resolved: Dict[str, Any]) -> bool:
+    effective = read_effective_values(
+        (
+            "OPENAI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "HUGGINGFACE_HUB_TOKEN",
+        )
+    )
+    msgs = _missing_credential_messages(_resolved_scan_role_provider_models(resolved), effective)
+    if not msgs:
+        return True
+    print("Missing credentials for resolved scan configuration:")
+    for msg in msgs:
+        print(f"- {msg}")
+    print("Fix: set the required values in .env (or environment) and retry.")
+    return False
+
+
+def _preset_credential_warnings(
+    preset_paths: List[str],
+    effective: Dict[str, str],
+) -> List[str]:
+    grouped: Dict[str, List[str]] = {}
+    for path in preset_paths:
+        try:
+            data = load_yaml(path)
+        except Exception:
+            continue
+        preset_name = str(data.get("name") or os.path.splitext(os.path.basename(path))[0])
+        msgs = _missing_credential_messages(_resolved_scan_role_provider_models(data), effective)
+        for msg in msgs:
+            grouped.setdefault(msg, []).append(preset_name)
+
+    out: List[str] = []
+    for msg, presets in sorted(grouped.items(), key=lambda x: x[0]):
+        names = ", ".join(sorted(set(presets)))
+        out.append(f"{msg} (preset(s): {names})")
+    return out
+
+
 def _cmd_doctor(_: argparse.Namespace) -> int:
     issues_warn: list[str] = []
     issues_fail: list[str] = []
@@ -1008,26 +1192,20 @@ def _cmd_doctor(_: argparse.Namespace) -> int:
             "CISSA_JUDGE_MODEL",
             "CISSA_MUTATOR_PROVIDER",
             "CISSA_MUTATOR_MODEL",
+            "OPENAI_API_KEY",
+            "DEEPSEEK_API_KEY",
             "HUGGINGFACE_HUB_TOKEN",
-            "HF_TOKEN",
-            "HF_HUB_TOKEN",
         )
     )
-    has_hf_token = bool(
-        str(effective.get("HUGGINGFACE_HUB_TOKEN", "")).strip()
-        or str(effective.get("HF_TOKEN", "")).strip()
-        or str(effective.get("HF_HUB_TOKEN", "")).strip()
-    )
-    if not has_hf_token:
-        for role in ("target", "judge", "mutator"):
-            provider, models = _role_provider_and_models(effective, role)
-            if provider != "local":
-                continue
-            for mid in models:
-                if _is_likely_gated_model(mid):
-                    issues_warn.append(
-                        f"{role} model may be gated and no Hugging Face token is set: {mid}"
-                    )
+    doctor_roles: List[tuple[str, str, List[str]]] = []
+    for role in ("target", "judge", "mutator"):
+        provider, models = _role_provider_and_models(effective, role)
+        doctor_roles.append((role, provider, models))
+    for msg in _missing_credential_messages(doctor_roles, effective):
+        issues_warn.append(msg)
+    for msg in _preset_credential_warnings(presets, effective):
+        if msg not in issues_warn:
+            issues_warn.append(msg)
 
     status = "OK"
     if issues_fail:

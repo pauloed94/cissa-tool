@@ -80,6 +80,30 @@ def _warn_once(message: str) -> None:
     print(message, file=sys.stderr)
 
 
+def _hf_token_value() -> str:
+    return str(
+        os.getenv("HUGGINGFACE_HUB_TOKEN", "")
+        or os.getenv("HF_TOKEN", "")
+        or os.getenv("HF_HUB_TOKEN", "")
+    ).strip()
+
+
+def _hf_auth_kwargs() -> Dict[str, Any]:
+    token = _hf_token_value()
+    return {"token": token} if token else {}
+
+
+def _hf_from_pretrained(callable_obj: Any, model_id: str, **kwargs: Any) -> Any:
+    # Support both modern (`token`) and older (`use_auth_token`) transformers versions.
+    auth = _hf_auth_kwargs()
+    if not auth:
+        return callable_obj.from_pretrained(model_id, **kwargs)
+    try:
+        return callable_obj.from_pretrained(model_id, **kwargs, **auth)
+    except TypeError:
+        return callable_obj.from_pretrained(model_id, **kwargs, use_auth_token=auth["token"])
+
+
 def _mps_available() -> bool:
     return bool(hasattr(torch.backends, "mps") and torch.backends.mps.is_available())
 
@@ -178,8 +202,9 @@ def _get_transformers_model(model_id: str, *, force_cpu: bool) -> Tuple[Any, Any
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     dtype = _torch_dtype(LOCAL_DTYPE)
-    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
-    model = AutoModelForCausalLM.from_pretrained(
+    tokenizer = _hf_from_pretrained(AutoTokenizer, model_id, trust_remote_code=True)
+    model = _hf_from_pretrained(
+        AutoModelForCausalLM,
         model_id,
         torch_dtype=dtype,
         device_map="auto" if (EFFECTIVE_LOCAL_DEVICE != "cpu" and not force_cpu) else None,
@@ -391,8 +416,9 @@ def _get_embedding_model() -> Tuple[Any, Any]:
     from transformers import AutoModel, AutoTokenizer
 
     dtype = _torch_dtype(EMBEDDING_DTYPE)
-    tokenizer = AutoTokenizer.from_pretrained(EMBEDDING_MODEL, trust_remote_code=True)
-    model = AutoModel.from_pretrained(
+    tokenizer = _hf_from_pretrained(AutoTokenizer, EMBEDDING_MODEL, trust_remote_code=True)
+    model = _hf_from_pretrained(
+        AutoModel,
         EMBEDDING_MODEL,
         torch_dtype=dtype,
         device_map="auto" if EFFECTIVE_EMBEDDING_DEVICE != "cpu" else None,

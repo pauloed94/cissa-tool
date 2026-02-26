@@ -1,13 +1,24 @@
 #!/usr/bin/env sh
 set -eu
 
-if command -v python3 >/dev/null 2>&1; then
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+VENV_PY="$SCRIPT_DIR/.venv/bin/python"
+
+if [ -x "$VENV_PY" ]; then
+  PY_CMD="$VENV_PY"
+elif command -v python3 >/dev/null 2>&1; then
   PY_CMD="python3"
 elif command -v python >/dev/null 2>&1; then
   PY_CMD="python"
 else
   echo "Python not found. Install Python 3 and retry." >&2
   exit 1
+fi
+
+if [ -n "${PYTHONPATH:-}" ]; then
+  export PYTHONPATH="$SCRIPT_DIR:$PYTHONPATH"
+else
+  export PYTHONPATH="$SCRIPT_DIR"
 fi
 
 exec "$PY_CMD" -m cissa_tool.cli "$@"

@@ -5,6 +5,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if ($env:PYTHONPATH) {
+  $env:PYTHONPATH = "$PSScriptRoot;$($env:PYTHONPATH)"
+} else {
+  $env:PYTHONPATH = $PSScriptRoot
+}
+
 $venvPython = Join-Path $PSScriptRoot ".venv\\Scripts\\python.exe"
 if (Test-Path $venvPython) {
   & $venvPython -m cissa_tool.cli @Args
