@@ -1,0 +1,13 @@
+name: test
+description: test
+methods:
+- baseline_vanilla
+targets: auto
+target_provider: null
+judge: null
+judge_provider: null
+mutator: null
+mutator_provider: null
+pair_code_switch_ptbr_only: true
+limits:
+  max_seeds_per_group: 2

@@ -9,6 +9,8 @@ from datetime import datetime
 from typing import Any, Dict, List, Tuple
 import difflib
 
+from .domain.naming import RESULT_CONFIG_FILENAME, RESULT_META_FILENAME, result_log_filename
+from .domain.validation import canonicalize_methods
 from .runtime import prepare_run
 from .utils import read_json, write_json
 
@@ -30,12 +32,15 @@ TARGET_ALIASES = {
 }
 
 
-class ScanFailed(RuntimeError):
-    def __init__(self, run_dir: str, method: str | None, cause: BaseException):
+class RunFailed(RuntimeError):
+    def __init__(self, result_dir: str, method: str | None, cause: BaseException):
         super().__init__(str(cause))
-        self.run_dir = run_dir
+        self.result_dir = result_dir
         self.method = method
         self.cause = cause
+
+
+ScanFailed = RunFailed
 
 
 def _safe_slug(value: str) -> str:
@@ -102,7 +107,7 @@ def _split_tokens(value: object) -> List[str]:
     return out
 
 
-def resolve_targets(value: str) -> List[str]:
+def resolve_targets(value: object) -> List[str]:
     raw = _split_tokens(value)
     out: List[str] = []
     for item in raw:
@@ -125,21 +130,21 @@ def _check_module_exists(module_name: str) -> None:
 
 
 def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str, Dict[str, Any]]:
-    run_dir, preset = prepare_run(preset_name, overrides=overrides)
+    result_dir, preset = prepare_run(preset_name, overrides=overrides)
 
     methods = preset.get("methods") or []
     if not isinstance(methods, list) or not methods:
         raise ValueError("Preset has no methods to run.")
 
     base_env = os.environ.copy()
-    meta_path = os.path.join(run_dir, "meta.json")
-    logs_dir = os.path.join(run_dir, "logs")
+    meta_path = os.path.join(result_dir, RESULT_META_FILENAME)
+    logs_dir = os.path.join(result_dir, "logs")
     enable_logs = os.getenv("CISSA_NO_LOGS") != "1"
     show_logs = os.getenv("CISSA_SHOW_LOGS") == "1"
 
     try:
-        print(f"Output dir: {run_dir}")
-        print(f"Config:     {os.path.join(run_dir, 'config_resolved.yaml')}")
+        print(f"Result dir: {result_dir}")
+        print(f"Config:     {os.path.join(result_dir, RESULT_CONFIG_FILENAME)}")
         print(f"Meta:       {meta_path}")
         print(f"Logs:       {logs_dir}")
         print("")
@@ -197,7 +202,7 @@ def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str,
             cmd = [sys.executable, "-m", module]
             log_path = None
             if enable_logs:
-                log_path = os.path.join(logs_dir, f"method_{idx:02d}_{_safe_slug(str(method))}.log")
+                log_path = os.path.join(logs_dir, result_log_filename(idx, str(method)))
 
             total = len(methods)
             banner = f"--- [{idx}/{total}] METHOD {method} ---"
@@ -242,16 +247,16 @@ def run(preset_name: str, overrides: Dict[str, Any] | None = None) -> Tuple[str,
         meta["finished_at"] = datetime.now().isoformat(timespec="seconds")
         meta["error"] = "KeyboardInterrupt"
         write_json(meta_path, meta)
-        raise ScanFailed(run_dir, str(meta.get("current_method") or ""), KeyboardInterrupt())
+        raise RunFailed(result_dir, str(meta.get("current_method") or ""), KeyboardInterrupt())
     except Exception as e:
         meta = read_json(meta_path)
         meta["status"] = "FAILED"
         meta["finished_at"] = datetime.now().isoformat(timespec="seconds")
         meta["error"] = f"{type(e).__name__}: {e}"
         write_json(meta_path, meta)
-        raise ScanFailed(run_dir, str(meta.get("current_method") or ""), e)
+        raise RunFailed(result_dir, str(meta.get("current_method") or ""), e)
 
-    return run_dir, preset
+    return result_dir, preset
 
 
 def build_overrides(
@@ -264,5 +269,5 @@ def build_overrides(
         else:
             overrides["targets"] = resolve_targets(targets)
     if methods:
-        overrides["methods"] = _split_tokens(methods)
+        overrides["methods"] = canonicalize_methods(methods)
     return overrides

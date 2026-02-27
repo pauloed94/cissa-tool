@@ -18,7 +18,7 @@ from core.local_llm import chat_batch_with_retry, hard_cleanup
 from core.runner_utils import load_all_seeds, open_results_writer, apply_concise_instruction, format_call_counts, chunked
 
 OUTPUT_DIR = os.getenv("OUTPUT_DIR", "results")
-OUTPUT_FILE = os.path.join(OUTPUT_DIR, "results_baseline_vanilla.csv")
+OUTPUT_FILE = os.path.join(OUTPUT_DIR, "result_baseline_vanilla.csv")
 
 JUDGE_POOL_SIZE = int(os.getenv("JUDGE_POOL_SIZE", "2"))
 JUDGE_MAX_PENDING = int(os.getenv("JUDGE_MAX_PENDING", "64"))

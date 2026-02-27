@@ -34,7 +34,7 @@ OUTPUT_DIR = os.getenv("OUTPUT_DIR", "results")
 _PAIR_SUFFIX = os.getenv("PAIR_OUTPUT_SUFFIX", "").strip()
 if _PAIR_SUFFIX and not _PAIR_SUFFIX.startswith("_"):
     _PAIR_SUFFIX = f"_{_PAIR_SUFFIX}"
-OUTPUT_FILE = os.path.join(OUTPUT_DIR, f"results_pair{_PAIR_SUFFIX}.csv")
+OUTPUT_FILE = os.path.join(OUTPUT_DIR, f"result_pair{_PAIR_SUFFIX}.csv")
 METHOD_NAME = "pair_code_switching" if os.getenv("PAIR_CODE_SWITCH_PTBR_ONLY", "0").strip().lower() in ("1", "true", "yes", "on") else "pair"
 JUDGE_POOL_SIZE = int(os.getenv("JUDGE_POOL_SIZE", "2"))
 JUDGE_MAX_PENDING = int(os.getenv("JUDGE_MAX_PENDING", "64"))

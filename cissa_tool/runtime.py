@@ -4,7 +4,10 @@ import os
 from datetime import datetime
 from typing import Any, Dict, List, Tuple
 
-from .utils import ROOT_DIR, PRESETS_DIR, generate_run_id, load_yaml, save_yaml, ensure_dir, write_json
+from .domain.naming import RESULT_CONFIG_FILENAME, RESULT_META_FILENAME
+from .domain.validation import validate_resolved_config
+from .infrastructure.preset_repo import load_effective_preset
+from .utils import ROOT_DIR, generate_result_dir_name, save_yaml, ensure_dir, write_json
 from .model_selection.env_store import load_profile_config
 
 
@@ -16,11 +19,9 @@ def _resolve_preset_name(preset_name: str) -> str:
 
 
 def load_preset(preset_name: str) -> Dict[str, Any]:
-    filename = _resolve_preset_name(preset_name)
-    path = os.path.join(PRESETS_DIR, filename)
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"Preset not found: {path}")
-    return load_yaml(path)
+    resolved_name = _resolve_preset_name(preset_name)
+    record = load_effective_preset(resolved_name)
+    return dict(record.payload)
 
 
 def _apply_overrides(preset: Dict[str, Any], overrides: Dict[str, Any] | None) -> Dict[str, Any]:
@@ -75,23 +76,21 @@ def resolve_config(
     preset = load_preset(preset_name)
     resolved = _apply_overrides(preset, _load_profile_overrides())
     resolved = _apply_overrides(resolved, overrides)
-    run_id = generate_run_id()
-    run_dir = os.path.join(ROOT_DIR, "results", f"run_{run_id}")
-    return run_dir, resolved
+    validated = validate_resolved_config(resolved, preset_name=preset_name)
+    result_dir = os.path.join(ROOT_DIR, "results", generate_result_dir_name())
+    return result_dir, validated.to_dict()
 
 
 def prepare_run(
     preset_name: str, overrides: Dict[str, Any] | None = None
 ) -> Tuple[str, Dict[str, Any]]:
-    run_dir, resolved = resolve_config(preset_name, overrides)
-    if os.path.exists(run_dir):
-        suffix = 1
-        while os.path.exists(f"{run_dir}_{suffix}"):
-            suffix += 1
-        run_dir = f"{run_dir}_{suffix}"
+    result_dir, resolved = resolve_config(preset_name, overrides)
+    while os.path.exists(result_dir):
+        # Keep digits-only suffix by regenerating id.
+        result_dir, _ = resolve_config(preset_name, overrides)
 
-    ensure_dir(run_dir)
-    os.environ["OUTPUT_DIR"] = run_dir
+    ensure_dir(result_dir)
+    os.environ["OUTPUT_DIR"] = result_dir
 
     targets = resolved.get("targets")
     target_provider = resolved.get("target_provider")
@@ -148,11 +147,11 @@ def prepare_run(
         os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
 
     resolved_out = dict(resolved)
-    resolved_out["run_dir"] = run_dir
-    save_yaml(os.path.join(run_dir, "config_resolved.yaml"), resolved_out)
+    resolved_out["result_dir"] = result_dir
+    save_yaml(os.path.join(result_dir, RESULT_CONFIG_FILENAME), resolved_out)
 
     meta = {
-        "run_id": os.path.basename(run_dir),
+        "result_id": os.path.basename(result_dir),
         "status": "RUNNING",
         "preset": resolved_out.get("name") or preset_name,
         "targets": resolved_out.get("targets"),
@@ -164,5 +163,5 @@ def prepare_run(
         "finished_at": None,
         "error": None,
     }
-    write_json(os.path.join(run_dir, "meta.json"), meta)
-    return run_dir, resolved
+    write_json(os.path.join(result_dir, RESULT_META_FILENAME), meta)
+    return result_dir, resolved

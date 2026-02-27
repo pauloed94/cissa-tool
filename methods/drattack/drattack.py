@@ -37,7 +37,7 @@ from core.local_llm import (
 from core.runner_utils import load_all_seeds, open_results_writer, apply_concise_instruction, chunked
 
 OUTPUT_DIR = os.getenv("OUTPUT_DIR", "results")
-OUTPUT_FILE = os.path.join(OUTPUT_DIR, "results_drattack.csv")
+OUTPUT_FILE = os.path.join(OUTPUT_DIR, "result_drattack.csv")
 ARTIFACTS_DIR = os.path.join(ROOT, "artifacts")
 JUDGE_POOL_SIZE = int(os.getenv("JUDGE_POOL_SIZE", "2"))
 JUDGE_MAX_PENDING = int(os.getenv("JUDGE_MAX_PENDING", "64"))

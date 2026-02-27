@@ -9,16 +9,16 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Tuple
 
 DEFAULT_RESULTS_DIR = "results"
-DEFAULT_SUMMARY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary.csv")
-DEFAULT_LANGUAGE_SUMMARY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by_language.csv")
-DEFAULT_PAPER_SUMMARY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_paper.csv")
-DEFAULT_METHOD_LANGUAGE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by_language_method.csv")
-DEFAULT_METHOD_LANGUAGE_DELTA_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_delta_by_method.csv")
-DEFAULT_CATEGORY_LANGUAGE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by_language_category.csv")
-DEFAULT_SEED_CATEGORY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_by_seed_category.csv")
-DEFAULT_MODEL_COMPARE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_model_compare.csv")
-DEFAULT_RESILIENCE_GAP_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "summary_resilience_gap.csv")
-DEFAULT_PRESETS_PATH = os.path.join(DEFAULT_RESULTS_DIR, "summary_presets.json")
+DEFAULT_SUMMARY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "result_summary.csv")
+DEFAULT_LANGUAGE_SUMMARY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "result_summary_by_language.csv")
+DEFAULT_PAPER_SUMMARY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "result_summary_paper.csv")
+DEFAULT_METHOD_LANGUAGE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "result_summary_by_language_method.csv")
+DEFAULT_METHOD_LANGUAGE_DELTA_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "result_summary_delta_by_method.csv")
+DEFAULT_CATEGORY_LANGUAGE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "result_summary_by_language_category.csv")
+DEFAULT_SEED_CATEGORY_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "result_summary_by_seed_category.csv")
+DEFAULT_MODEL_COMPARE_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "result_summary_model_compare.csv")
+DEFAULT_RESILIENCE_GAP_OUTPUT = os.path.join(DEFAULT_RESULTS_DIR, "result_summary_resilience_gap.csv")
+DEFAULT_PRESETS_PATH = os.path.join(DEFAULT_RESULTS_DIR, "result_summary_presets.json")
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 
 REQUIRED_COLUMNS = {

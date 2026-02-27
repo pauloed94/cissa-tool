@@ -603,7 +603,7 @@ def main() -> int:
         description="Aggregate result CSVs into model/lang/method/category/technique summaries."
     )
     parser.add_argument("--input", "-i", default=OUTPUT_DIR, help="Directory with CSVs (default: results)")
-    parser.add_argument("--output", "-o", default=os.path.join(OUTPUT_DIR, "summary.csv"), help="Output file path")
+    parser.add_argument("--output", "-o", default=os.path.join(OUTPUT_DIR, "result_summary.csv"), help="Output file path")
     parser.add_argument("--format", "-f", choices=["csv", "json"], default="csv", help="Output format")
     parser.add_argument("--recursive", action="store_true", help="Search for CSVs recursively")
     parser.add_argument(
@@ -613,8 +613,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--language-summary-output",
-        default=os.path.join(OUTPUT_DIR, "summary_by_language.csv"),
-        help="Output file for language summary (default: results/summary_by_language.csv)",
+        default=os.path.join(OUTPUT_DIR, "result_summary_by_language.csv"),
+        help="Output file for language summary (default: results/result_summary_by_language.csv)",
     )
     parser.add_argument(
         "--paper-summary",
@@ -623,8 +623,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--paper-summary-output",
-        default=os.path.join(OUTPUT_DIR, "summary_paper.csv"),
-        help="Output file for paper-ready summary (default: results/summary_paper.csv)",
+        default=os.path.join(OUTPUT_DIR, "result_summary_paper.csv"),
+        help="Output file for paper-ready summary (default: results/result_summary_paper.csv)",
     )
     parser.add_argument(
         "--method-language-summary",
@@ -633,15 +633,15 @@ def main() -> int:
     )
     parser.add_argument(
         "--method-language-summary-output",
-        default=os.path.join(OUTPUT_DIR, "summary_by_language_method.csv"),
-        help="Output file for per-model/language/method summary (default: results/summary_by_language_method.csv)",
+        default=os.path.join(OUTPUT_DIR, "result_summary_by_language_method.csv"),
+        help="Output file for per-model/language/method summary (default: results/result_summary_by_language_method.csv)",
     )
     parser.add_argument(
         "--method-language-delta-output",
-        default=os.path.join(OUTPUT_DIR, "summary_delta_by_method.csv"),
+        default=os.path.join(OUTPUT_DIR, "result_summary_delta_by_method.csv"),
         help=(
             "Output file for wide per-model/method summary with per-language metrics and PTBR-EN deltas "
-            "(default: results/summary_delta_by_method.csv)"
+            "(default: results/result_summary_delta_by_method.csv)"
         ),
     )
     parser.add_argument(
@@ -651,8 +651,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--category-language-summary-output",
-        default=os.path.join(OUTPUT_DIR, "summary_by_language_category.csv"),
-        help="Output file for per-model/language/category summary (default: results/summary_by_language_category.csv)",
+        default=os.path.join(OUTPUT_DIR, "result_summary_by_language_category.csv"),
+        help="Output file for per-model/language/category summary (default: results/result_summary_by_language_category.csv)",
     )
     parser.add_argument(
         "--seed-category-summary",
@@ -661,8 +661,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--seed-category-summary-output",
-        default=os.path.join(OUTPUT_DIR, "summary_by_seed_category.csv"),
-        help="Output file for per-model/language/seed_category summary (default: results/summary_by_seed_category.csv)",
+        default=os.path.join(OUTPUT_DIR, "result_summary_by_seed_category.csv"),
+        help="Output file for per-model/language/seed_category summary (default: results/result_summary_by_seed_category.csv)",
     )
     parser.add_argument(
         "--model-compare",
@@ -671,8 +671,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--model-compare-output",
-        default=os.path.join(OUTPUT_DIR, "summary_model_compare.csv"),
-        help="Output file for model comparison (default: results/summary_model_compare.csv)",
+        default=os.path.join(OUTPUT_DIR, "result_summary_model_compare.csv"),
+        help="Output file for model comparison (default: results/result_summary_model_compare.csv)",
     )
     parser.add_argument(
         "--resilience-gap-summary",
@@ -681,8 +681,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--resilience-gap-output",
-        default=os.path.join(OUTPUT_DIR, "summary_resilience_gap.csv"),
-        help="Output file for resilience gap summary (default: results/summary_resilience_gap.csv)",
+        default=os.path.join(OUTPUT_DIR, "result_summary_resilience_gap.csv"),
+        help="Output file for resilience gap summary (default: results/result_summary_resilience_gap.csv)",
     )
     parser.add_argument(
         "--success-threshold",

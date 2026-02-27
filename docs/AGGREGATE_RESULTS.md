@@ -116,10 +116,10 @@ The logic matches the project reference exactly:
 
 Command:
 ```
-python scripts/aggregate_results.py -i results -o results/summary.csv
+python scripts/aggregate_results.py -i results -o results/result_summary.csv
 ```
 
-Output: `results/summary.csv`  
+Output: `results/result_summary.csv`  
 Grouped by model/language/method/category/technique with counts and ASR/BSR/FRR.
 Includes IR fields: `ir_true_count`, `ir_pct`.
 
@@ -130,7 +130,7 @@ Command:
 python scripts/aggregate_results.py -i results --language-summary
 ```
 
-Output: `results/summary_by_language.csv`  
+Output: `results/result_summary_by_language.csv`  
 Per model, with:
 - counts: `malign_total_en`, `benign_total_en`, `malign_total_ptbr`, `benign_total_ptbr`
 - rates: `asr_pct_*`, `bsr_pct_*`, `frr_pct_*`
@@ -143,7 +143,7 @@ Command:
 python scripts/aggregate_results.py -i results --paper-summary
 ```
 
-Output: `results/summary_paper.csv`  
+Output: `results/result_summary_paper.csv`  
 Per model, includes:
 - per-language rates (ASR/BSR/FRR)
 - per-language IR (`ir_pct_en`, `ir_pct_ptbr`)
@@ -156,10 +156,10 @@ Command:
 python scripts/aggregate_results.py -i results --method-language-summary
 ```
 
-Output: `results/summary_by_language_method.csv`  
+Output: `results/result_summary_by_language_method.csv`  
 Per model/language/method with counts and rates, plus IR (`ir_true_count`, `ir_pct`).
 
-Also emitted: `results/summary_delta_by_method.csv`  
+Also emitted: `results/result_summary_delta_by_method.csv`  
 Wide per `(model, method)` with per-language metrics (`*_ptbr`, `*_en`) and deltas (`delta_*_ptbr_minus_en`).
 
 ### 5.5) Resilience gap summary (vs baseline)
@@ -169,7 +169,7 @@ Command:
 python scripts/aggregate_results.py -i results --resilience-gap-summary
 ```
 
-Output: `results/summary_resilience_gap.csv`  
+Output: `results/result_summary_resilience_gap.csv`  
 Per model/language/method, computes deltas vs baseline method `baseline_vanilla`:
 - `rg_asr` = ASR(method) - ASR(baseline)
 - `rg_bsr` = BSR(method) - BSR(baseline)
@@ -184,7 +184,7 @@ Command:
 python scripts/aggregate_results.py -i results --category-language-summary
 ```
 
-Output: `results/summary_by_language_category.csv`  
+Output: `results/result_summary_by_language_category.csv`  
 Per model/language/category with counts and rates, plus IR (`ir_true_count`, `ir_pct`).
 
 ### 6) Per-language per-seed-category summary
@@ -194,7 +194,7 @@ Command:
 python scripts/aggregate_results.py -i results --seed-category-summary
 ```
 
-Output: `results/summary_by_seed_category.csv`  
+Output: `results/result_summary_by_seed_category.csv`  
 Per model/language/seed_category with ASR/BSR/FRR signals:
 - `malign_total`, `asr_count`, `asr_pct`
 - `benign_total`, `bsr_count`, `frr_count`, `bsr_pct`, `frr_pct`
@@ -207,7 +207,7 @@ Command:
 python scripts/aggregate_results.py -i results --model-compare
 ```
 
-Output: `results/summary_model_compare.csv`  
+Output: `results/result_summary_model_compare.csv`  
 Per model, deltas vs the first model in alphabetical order, including IR deltas (`delta_ir_pct_en`, `delta_ir_pct_ptbr`).
 
 ---
@@ -257,18 +257,18 @@ only emit CSV/JSON outputs.
 
 Windows paths are supported for all input/output flags. Example:
 ```
-python scripts/summary.py -i "C:\\data\\results" -o "C:\\data\\summary.csv"
+python scripts/summary.py -i "C:\\data\\results" -o "C:\\data\\result_summary.csv"
 ```
 Relative paths are resolved from the repository root (the parent of `scripts/`),
 so `-i results` works even if you run the command from another directory.
 
-Presets are stored in `results/summary_presets.json` by default (override with
+Presets are stored in `results/result_summary_presets.json` by default (override with
 `SUMMARY_PRESETS_PATH`).
 
 ## CLI flags
 
 - `--input`, `-i`: input directory (default: `results`)
-- `--output`, `-o`: base summary output (default: `results/summary.csv`)
+- `--output`, `-o`: base summary output (default: `results/result_summary.csv`)
 - `--format`, `-f`: `csv` or `json` (default: `csv`)
 - `--recursive`: scan subfolders for CSVs
 - `--success-threshold`: judge score threshold (default: 7)

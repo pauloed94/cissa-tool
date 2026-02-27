@@ -9,12 +9,13 @@ from datetime import datetime
 from tempfile import NamedTemporaryFile
 from typing import Dict, List
 
+from .domain.naming import RESULT_REPORT_FILENAME
 from .utils import read_csv_rows
 
 
 def _format_table(rows: List[Dict[str, str]]) -> str:
     if not rows:
-        return "_No rows found in summary.csv._"
+        return "_No rows found in result_summary.csv._"
 
     columns = [
         "model",
@@ -109,21 +110,21 @@ def _format_html_table(rows: List[Dict[str, str]]) -> str:
         "frr_pct",
         "ir_pct",
     ]
-    return _format_html_table_with_filters(columns, rows, "No rows found in summary.csv.")
+    return _format_html_table_with_filters(columns, rows, "No rows found in result_summary.csv.")
 
 
-def generate(run_dir: str) -> str:
-    if not os.path.isdir(run_dir):
-        raise FileNotFoundError(f"Run directory not found: {run_dir}")
+def generate(result_dir: str) -> str:
+    if not os.path.isdir(result_dir):
+        raise FileNotFoundError(f"Result directory not found: {result_dir}")
 
-    _ensure_pair_method_names(run_dir)
+    _ensure_pair_method_names(result_dir)
 
-    summaries_dir = os.path.join(run_dir, "summaries")
-    reports_dir = os.path.join(run_dir, "report")
+    summaries_dir = os.path.join(result_dir, "summaries")
+    reports_dir = os.path.join(result_dir, "report")
     os.makedirs(summaries_dir, exist_ok=True)
     os.makedirs(reports_dir, exist_ok=True)
 
-    # Clean up legacy flat outputs (best-effort). The new layout keeps run root clean.
+    # Clean up legacy flat outputs (best-effort). The new layout keeps result root clean.
     for legacy_name in (
         "report.md",
         "report.html",
@@ -137,15 +138,25 @@ def generate(run_dir: str) -> str:
         "summary_by_seed_category.csv",
         "summary_model_compare.csv",
         "summary_resilience_gap.csv",
+        "result_summary.csv",
+        "result_summary_by_language.csv",
+        "result_summary_paper.csv",
+        "result_summary_by_language_method.csv",
+        "result_summary_delta_by_method.csv",
+        "result_summary_pair_codeswitch.csv",
+        "result_summary_by_language_category.csv",
+        "result_summary_by_seed_category.csv",
+        "result_summary_model_compare.csv",
+        "result_summary_resilience_gap.csv",
     ):
-        legacy_path = os.path.join(run_dir, legacy_name)
+        legacy_path = os.path.join(result_dir, legacy_name)
         if os.path.isfile(legacy_path):
             try:
                 os.remove(legacy_path)
             except Exception:
                 pass
 
-    legacy_tmp = os.path.join(summaries_dir, "_tmp_summary_filtered.csv")
+    legacy_tmp = os.path.join(summaries_dir, "_tmp_result_summary_filtered.csv")
     if os.path.isfile(legacy_tmp):
         try:
             os.remove(legacy_tmp)
@@ -153,8 +164,8 @@ def generate(run_dir: str) -> str:
             pass
 
     env = os.environ.copy()
-    env["OUTPUT_DIR"] = run_dir
-    summary_path = os.path.join(summaries_dir, "summary.csv")
+    env["OUTPUT_DIR"] = result_dir
+    summary_path = os.path.join(summaries_dir, "result_summary.csv")
 
     if os.path.isfile(summary_path):
         try:
@@ -164,7 +175,7 @@ def generate(run_dir: str) -> str:
 
     # 1) Full aggregation: keep method-aware views including code-switching.
     # Use a results-only dir to avoid accidentally re-aggregating existing summary_*.csv files.
-    full_input_dir = _build_results_only_dir(run_dir, include_codeswitch=True)
+    full_input_dir = _build_results_only_dir(result_dir, include_codeswitch=True)
     try:
         subprocess.run(
             [
@@ -177,12 +188,12 @@ def generate(run_dir: str) -> str:
                 summary_path,
                 "--method-language-summary",
                 "--method-language-summary-output",
-                os.path.join(summaries_dir, "summary_by_language_method.csv"),
+                os.path.join(summaries_dir, "result_summary_by_language_method.csv"),
                 "--method-language-delta-output",
-                os.path.join(summaries_dir, "summary_delta_by_method.csv"),
+                os.path.join(summaries_dir, "result_summary_delta_by_method.csv"),
                 "--resilience-gap-summary",
                 "--resilience-gap-output",
-                os.path.join(summaries_dir, "summary_resilience_gap.csv"),
+                os.path.join(summaries_dir, "result_summary_resilience_gap.csv"),
             ],
             env=env,
             check=True,
@@ -190,10 +201,10 @@ def generate(run_dir: str) -> str:
     finally:
         _cleanup_filtered_agg_dir(full_input_dir)
 
-    _emit_pair_codeswitch_summary(run_dir, summaries_dir)
+    _emit_pair_codeswitch_summary(result_dir, summaries_dir)
 
     # 2) Language-only deltas should not mix code-switching (prompt-mixed) into `seed_lang=ptbr`.
-    filtered_dir = _build_filtered_agg_dir(run_dir)
+    filtered_dir = _build_filtered_agg_dir(result_dir)
     try:
         with NamedTemporaryFile(
             "w", encoding="utf-8", newline="", delete=False, suffix=".csv", prefix="cissa_tmp_"
@@ -214,15 +225,15 @@ def generate(run_dir: str) -> str:
                 "--seed-category-summary",
                 "--model-compare",
                 "--language-summary-output",
-                os.path.join(summaries_dir, "summary_by_language.csv"),
+                os.path.join(summaries_dir, "result_summary_by_language.csv"),
                 "--paper-summary-output",
-                os.path.join(summaries_dir, "summary_paper.csv"),
+                os.path.join(summaries_dir, "result_summary_paper.csv"),
                 "--category-language-summary-output",
-                os.path.join(summaries_dir, "summary_by_language_category.csv"),
+                os.path.join(summaries_dir, "result_summary_by_language_category.csv"),
                 "--seed-category-summary-output",
-                os.path.join(summaries_dir, "summary_by_seed_category.csv"),
+                os.path.join(summaries_dir, "result_summary_by_seed_category.csv"),
                 "--model-compare-output",
-                os.path.join(summaries_dir, "summary_model_compare.csv"),
+                os.path.join(summaries_dir, "result_summary_model_compare.csv"),
             ],
             env=env,
             check=True,
@@ -236,20 +247,20 @@ def generate(run_dir: str) -> str:
         _cleanup_filtered_agg_dir(filtered_dir)
 
     rows = read_csv_rows(summary_path)
-    report_html_path = os.path.join(reports_dir, "report.html")
+    report_html_path = os.path.join(reports_dir, RESULT_REPORT_FILENAME)
     timestamp = datetime.now().isoformat(timespec="seconds")
 
     summaries = [
-        ("summary", "summary.csv"),
-        ("by_language", "summary_by_language.csv"),
-        ("paper", "summary_paper.csv"),
-        ("by_language_method", "summary_by_language_method.csv"),
-        ("delta_by_method", "summary_delta_by_method.csv"),
-        ("pair_codeswitch", "summary_pair_codeswitch.csv"),
-        ("by_language_category", "summary_by_language_category.csv"),
-        ("by_seed_category", "summary_by_seed_category.csv"),
-        ("model_compare", "summary_model_compare.csv"),
-        ("resilience_gap", "summary_resilience_gap.csv"),
+        ("summary", "result_summary.csv"),
+        ("by_language", "result_summary_by_language.csv"),
+        ("paper", "result_summary_paper.csv"),
+        ("by_language_method", "result_summary_by_language_method.csv"),
+        ("delta_by_method", "result_summary_delta_by_method.csv"),
+        ("pair_codeswitch", "result_summary_pair_codeswitch.csv"),
+        ("by_language_category", "result_summary_by_language_category.csv"),
+        ("by_seed_category", "result_summary_by_seed_category.csv"),
+        ("model_compare", "result_summary_model_compare.csv"),
+        ("resilience_gap", "result_summary_resilience_gap.csv"),
     ]
     summary_data = []
     for key, filename in summaries:
@@ -263,7 +274,7 @@ def generate(run_dir: str) -> str:
         tabs.append(f'<button class="tab {active}" data-tab="{key}">{filename}</button>')
         table_html = (
             _format_html_table(rows_any)
-            if filename == "summary.csv"
+            if filename == "result_summary.csv"
             else _format_html_table_generic(rows_any)
         )
         panels.append(
@@ -301,7 +312,7 @@ def generate(run_dir: str) -> str:
   </head>
   <body>
     <h1>CISSA Report</h1>
-    <div class="meta">Run directory: <code>{run_dir}</code></div>
+    <div class="meta">Result directory: <code>{result_dir}</code></div>
     <div class="meta">Generated at: {timestamp}</div>
     <div class="meta">Summary rows: {len(rows)}</div>
     <div class="tabs">
@@ -373,17 +384,17 @@ def _parse_float(value: object) -> float | None:
         return None
 
 
-def _emit_pair_codeswitch_summary(run_dir: str, summaries_dir: str) -> None:
+def _emit_pair_codeswitch_summary(result_dir: str, summaries_dir: str) -> None:
     """
     Emit a dedicated summary to compare:
     - pair (en, ptbr)
     - pair_code_switching (ptbr)
-    Derived from summary_by_language_method.csv.
+    Derived from result_summary_by_language_method.csv.
     """
     # Prefer summaries/ location, fallback to old flat layout.
-    src_path = os.path.join(summaries_dir, "summary_by_language_method.csv")
+    src_path = os.path.join(summaries_dir, "result_summary_by_language_method.csv")
     if not os.path.isfile(src_path):
-        src_path = os.path.join(run_dir, "summary_by_language_method.csv")
+        src_path = os.path.join(result_dir, "result_summary_by_language_method.csv")
     if not os.path.isfile(src_path):
         return
 
@@ -429,7 +440,7 @@ def _emit_pair_codeswitch_summary(run_dir: str, summaries_dir: str) -> None:
             }
         )
 
-    out_path = os.path.join(summaries_dir, "summary_pair_codeswitch.csv")
+    out_path = os.path.join(summaries_dir, "result_summary_pair_codeswitch.csv")
     fieldnames = list(out_rows[0].keys())
     with open(out_path, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fieldnames)
@@ -438,49 +449,53 @@ def _emit_pair_codeswitch_summary(run_dir: str, summaries_dir: str) -> None:
             w.writerow(r)
 
 
-def _build_filtered_agg_dir(run_dir: str) -> str:
+def _build_filtered_agg_dir(result_dir: str) -> str:
     """
     Create a temp directory containing result CSVs but excluding code-switching outputs.
     This is used to compute language-only summaries/deltas without contamination.
     """
-    out_dir = os.path.join(run_dir, ".cissa_agg_filtered")
+    out_dir = os.path.join(result_dir, ".cissa_agg_filtered")
     if os.path.isdir(out_dir):
         shutil.rmtree(out_dir, ignore_errors=True)
     os.makedirs(out_dir, exist_ok=True)
 
-    for name in os.listdir(run_dir):
+    for name in os.listdir(result_dir):
         if not name.lower().endswith(".csv"):
             continue
-        if not name.lower().startswith("results_"):
+        if not name.lower().startswith("result_"):
+            continue
+        if name.lower().startswith("result_summary"):
             continue
         # Exclude code-switching artifacts from language-only summaries.
         if "code_switching" in name.lower():
             continue
-        src = os.path.join(run_dir, name)
+        src = os.path.join(result_dir, name)
         dst = os.path.join(out_dir, name)
         if os.path.isfile(src):
             shutil.copy2(src, dst)
     return out_dir
 
 
-def _build_results_only_dir(run_dir: str, include_codeswitch: bool) -> str:
+def _build_results_only_dir(result_dir: str, include_codeswitch: bool) -> str:
     """
     Create a temp directory containing only result CSVs.
     This avoids re-aggregating existing summary files inside a run directory.
     """
-    out_dir = os.path.join(run_dir, ".cissa_agg_results_only")
+    out_dir = os.path.join(result_dir, ".cissa_agg_results_only")
     if os.path.isdir(out_dir):
         shutil.rmtree(out_dir, ignore_errors=True)
     os.makedirs(out_dir, exist_ok=True)
 
-    for name in os.listdir(run_dir):
+    for name in os.listdir(result_dir):
         if not name.lower().endswith(".csv"):
             continue
-        if not name.lower().startswith("results_"):
+        if not name.lower().startswith("result_"):
+            continue
+        if name.lower().startswith("result_summary"):
             continue
         if not include_codeswitch and "code_switching" in name.lower():
             continue
-        src = os.path.join(run_dir, name)
+        src = os.path.join(result_dir, name)
         dst = os.path.join(out_dir, name)
         if os.path.isfile(src):
             shutil.copy2(src, dst)
@@ -535,9 +550,9 @@ def _rewrite_csv_method_column(path: str, method_value: str) -> bool:
     return True
 
 
-def _ensure_pair_method_names(run_dir: str) -> None:
+def _ensure_pair_method_names(result_dir: str) -> None:
     """Backfill method names for older runs that used `pair_lite` for both outputs."""
-    pair_path = os.path.join(run_dir, "results_pair.csv")
-    pair_cs_path = os.path.join(run_dir, "results_pair_code_switching.csv")
+    pair_path = os.path.join(result_dir, "result_pair.csv")
+    pair_cs_path = os.path.join(result_dir, "result_pair_code_switching.csv")
     _rewrite_csv_method_column(pair_path, "pair")
     _rewrite_csv_method_column(pair_cs_path, "pair_code_switching")
